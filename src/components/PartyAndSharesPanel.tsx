@@ -2299,10 +2299,18 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     partyMeta={partyMeta}
                     vehicles={partyVehicles}
                     members={parsedPartyMembers}
+                    partyMembers={partyMembers}
+                    partySplitPurchases={partySplitPurchases}
                     allBuilds={allBuilds}
                     partySharedItems={partySharedItems}
                     activeCharacter={activeCharacter}
+                    activeCharRecordId={activeCharRecordId}
+                    activeSpaceTimeCharacter={activeSpaceTimeCharacter}
+                    activeSpaceTimeRecordId={activeSpaceTimeRecordId}
                     onStartSplitBill={handleStartSplitBill}
+                    onApplyJournalEntry={onApplyJournalEntry}
+                    onAddLoanToActiveCharacter={onAddLoanToActiveCharacter}
+                    onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
                     onNotify={onNotify}
                     onLogActivity={(summary, detail) => onLogActivity?.('stash', summary, detail)}
                   />

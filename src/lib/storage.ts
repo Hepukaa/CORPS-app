@@ -4229,7 +4229,7 @@ export async function createPartySplitPurchase(
     recipientCharId: string;
     recipientCharName: string;
     contributions: SplitContribution[];
-    status?: 'open' | 'purchased';
+    status?: 'open' | 'purchased' | 'settled';
   }
 ): Promise<string> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
@@ -4248,6 +4248,12 @@ export async function createPartySplitPurchase(
       : opts.deliveryTarget === 'vehicle'
         ? 'vehicle'
         : 'stash';
+  const safeStatus: 'open' | 'purchased' | 'settled' =
+    opts.status === 'settled'
+      ? 'settled'
+      : opts.status === 'purchased'
+        ? 'purchased'
+        : 'open';
   try {
     await setDoc(doc(db, 'parties', partyCode, 'split_purchases', purchaseId), {
       id: purchaseId,
@@ -4264,7 +4270,7 @@ export async function createPartySplitPurchase(
       recipientCharId: clampStr(opts.recipientCharId || '', 64),
       recipientCharName: clampStr(opts.recipientCharName || '', MAX_NAME),
       contributionsJson,
-      status: opts.status === 'purchased' ? 'purchased' : 'open',
+      status: safeStatus,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -4278,6 +4284,7 @@ export async function updatePartySplitPurchase(
   partyCode: string,
   purchaseId: string,
   patch: {
+    totalCostCr?: number;
     contributions?: SplitContribution[];
     status?: 'open' | 'purchased' | 'settled';
     deliveryTarget?: SplitDeliveryTarget;
@@ -4292,6 +4299,9 @@ export async function updatePartySplitPurchase(
   const updateData: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
+  if (patch.totalCostCr !== undefined) {
+    updateData.totalCostCr = Math.max(0, Math.min(100_000_000_000, Math.round(Number(patch.totalCostCr) || 0)));
+  }
   if (patch.contributions !== undefined) {
     updateData.contributionsJson = JSON.stringify(patch.contributions);
   }
@@ -4413,6 +4423,7 @@ export interface PartyVehicleExtraData {
   assignedDriver?: string;
   cargoManifest?: PartyVehicleCargoEntry[];
   sourceLabel?: string;
+  splitPurchaseId?: string;
 }
 
 export interface PartyVehicleRecord {
@@ -4463,6 +4474,7 @@ export function parsePartyVehicleExtraData(vehicleJson: string): PartyVehicleExt
       assignedDriver: typeof raw?.assignedDriver === 'string' ? raw.assignedDriver : '',
       cargoManifest: Array.isArray(raw?.cargoManifest) ? raw.cargoManifest : [],
       sourceLabel: typeof raw?.sourceLabel === 'string' ? raw.sourceLabel : '',
+      splitPurchaseId: typeof raw?.splitPurchaseId === 'string' ? raw.splitPurchaseId : '',
     };
   } catch {
     return {
@@ -4470,6 +4482,7 @@ export function parsePartyVehicleExtraData(vehicleJson: string): PartyVehicleExt
       assignedDriver: '',
       cargoManifest: [],
       sourceLabel: '',
+      splitPurchaseId: '',
     };
   }
 }

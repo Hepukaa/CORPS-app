@@ -75,7 +75,7 @@ import {
   ParsedPartyMember,
   PartySplitPurchasePanel,
 } from './PartyCollaborationPanels';
-import { SplitBillPrefillDraft } from './PartyVehiclesTab';
+import type { SplitBillPrefillDraft } from './PartyVehiclesTab';
 
 type HubSubView = 'stash' | 'player_gear' | 'split_bills';
 
@@ -202,35 +202,54 @@ function makeLoanEntryForSplit(
   };
 }
 
-/** Inline flexible split-cost editor & individual Pay My Share panel attached directly to a Party Stash item */
-const InlineStashSplitPanel: React.FC<{
+function computeNextSplitStatus(
+  existingStatus: 'open' | 'purchased' | 'settled' | undefined,
+  totalCostCr: number,
+  list: SplitContribution[]
+): 'open' | 'purchased' | 'settled' {
+  const paidSum = list
+    .filter((c) => c.applied)
+    .reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0);
+  if (totalCostCr > 0 && paidSum >= totalCostCr && list.length > 0 && list.every((c) => c.applied)) {
+    return 'settled';
+  }
+  return existingStatus === 'purchased' || existingStatus === 'settled' ? 'purchased' : 'open';
+}
+
+export interface EditableSplitFundingPanelProps {
   user: User | null;
   partyMeta: PartyCollection;
-  stashItem: PartyStashItem;
+  assetName: string;
+  defaultTotalCostCr: number;
   linkedSplit: PartySplitPurchase | null;
   memberBalances: UnifiedMemberBalance[];
   activeCharRecordId: string | null;
   activeSpaceTimeRecordId?: string | null;
   onCreateLinkedSplit: (
-    stashItem: PartyStashItem,
     totalCostCr: number,
     contributions: SplitContribution[]
   ) => Promise<void>;
+  onClearLinkedSplit?: () => Promise<void>;
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
   onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
   onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onLogActivity?: (kind: 'stash' | 'purchase' | 'carry', summary: string, detail?: string) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
-}> = ({
+}
+
+/** Inline flexible split-cost editor & individual Pay My Share / Reassign panel for Party Stash items and Group Vehicles */
+export const EditableSplitFundingPanel: React.FC<EditableSplitFundingPanelProps> = ({
   user,
   partyMeta,
-  stashItem,
+  assetName,
+  defaultTotalCostCr,
   linkedSplit,
   memberBalances,
   activeCharRecordId,
   activeSpaceTimeRecordId,
   onCreateLinkedSplit,
+  onClearLinkedSplit,
   onApplyJournalEntry,
   onAddLoanToActiveCharacter,
   onApplySpaceTimeWalletTx,
@@ -240,10 +259,7 @@ const InlineStashSplitPanel: React.FC<{
 }) => {
   const defaultTotal = Math.max(
     0,
-    Math.round(
-      linkedSplit?.totalCostCr ??
-        Math.max(0, Number(stashItem.unitCostCr) || 0) * Math.max(1, Math.round(stashItem.qty || 1))
-    )
+    Math.round(linkedSplit?.totalCostCr ?? Math.max(0, Number(defaultTotalCostCr) || 0))
   );
   const [totalCostInput, setTotalCostInput] = useState(String(defaultTotal));
   const [draftAmounts, setDraftAmounts] = useState<Record<string, string>>({});
@@ -253,14 +269,21 @@ const InlineStashSplitPanel: React.FC<{
   >({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
+  // Sync cost draft whenever the backing split bill changes externally
+  useEffect(() => {
+    setTotalCostInput(String(defaultTotal));
+  }, [defaultTotal]);
+
   const contributions = useMemo(
     () => parseSplitContributions(linkedSplit),
     [linkedSplit]
   );
 
+  const parsedCostInput = Math.max(0, Math.round(Number(totalCostInput) || 0));
   const totalCostCr = linkedSplit
     ? Math.max(0, Math.round(linkedSplit.totalCostCr || 0))
-    : Math.max(0, Math.round(Number(totalCostInput) || 0));
+    : parsedCostInput;
+  const costDirty = Boolean(linkedSplit && parsedCostInput !== totalCostCr);
 
   const pledgedCr = contributions.reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0);
   const paidCr = contributions
@@ -310,7 +333,7 @@ const InlineStashSplitPanel: React.FC<{
     if (mem.system === 'spacetime') {
       if (onApplySpaceTimeWalletTx) {
         onApplySpaceTimeWalletTx(
-          makeStWalletSplitTx(partyMeta.name, stashItem.name, totalPaid, false)
+          makeStWalletSplitTx(partyMeta.name, assetName, totalPaid, false)
         );
       } else {
         onNotify(
@@ -347,7 +370,7 @@ const InlineStashSplitPanel: React.FC<{
       onApplyJournalEntry({
         id: makeSafeId('jrn'),
         date: new Date().toISOString().slice(0, 10),
-        title: `Shared Gear: ${stashItem.name}`,
+        title: `Shared Gear: ${assetName}`,
         notes: `Paid ${parts.join(' + ')} in Party "${partyMeta.name}".`,
         apDelta: 0,
         spDelta: 0,
@@ -360,12 +383,30 @@ const InlineStashSplitPanel: React.FC<{
 
     if (loanTotal > 0) {
       if (onAddLoanToActiveCharacter) {
-        onAddLoanToActiveCharacter(makeLoanEntryForSplit(partyMeta.name, stashItem.name, loanTotal));
+        onAddLoanToActiveCharacter(makeLoanEntryForSplit(partyMeta.name, assetName, loanTotal));
       } else {
         onNotify(
           `Financed ${loanTotal.toLocaleString()} Cr via Loan — add a ${loanTotal.toLocaleString()} Cr loan on your Loans panel if not auto-logged.`
         );
       }
+    }
+  };
+
+  const handleSaveTotalCost = async () => {
+    if (!user || !linkedSplit) return;
+    const nextTotal = Math.max(0, Math.round(Number(totalCostInput) || 0));
+    setBusyKey('total_cost');
+    try {
+      const nextStatus = computeNextSplitStatus(linkedSplit.status, nextTotal, contributions);
+      await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
+        totalCostCr: nextTotal,
+        status: nextStatus,
+      });
+      onNotify(`Updated total cost of "${assetName}" to ${nextTotal.toLocaleString()} Cr.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update total cost.');
+    } finally {
+      setBusyKey(null);
     }
   };
 
@@ -379,43 +420,65 @@ const InlineStashSplitPanel: React.FC<{
       onNotify('Set a total cost greater than 0 Cr to split.');
       return;
     }
-    const count = memberBalances.length;
-    const base = Math.floor(total / count);
-    let remainder = total - base * count;
 
-    const nextContribs: SplitContribution[] = [];
+    // Preserve already-paid entries (both Pool and paid members), split remaining across unpaid members
+    const lockedEntries: SplitContribution[] = [];
+    const pool = getContribsFor('__party_pool__');
+    if (pool.some((e) => e.applied)) {
+      lockedEntries.push(...pool);
+    }
+    const unpaidMembers: UnifiedMemberBalance[] = [];
     for (const mem of memberBalances) {
+      const existingList = getContribsFor(mem.snap.id);
+      if (existingList.length > 0 && existingList.every((e) => e.applied)) {
+        lockedEntries.push(...existingList);
+      } else {
+        unpaidMembers.push(mem);
+      }
+    }
+
+    if (unpaidMembers.length === 0) {
+      onNotify('All shares are currently Paid. Click Refund / Edit or Reassign on a paid share first to re-split.');
+      return;
+    }
+
+    const lockedSum = lockedEntries.reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0);
+    const remTotal = Math.max(0, total - lockedSum);
+    const count = unpaidMembers.length;
+    const base = Math.floor(remTotal / count);
+    let remainder = remTotal - base * count;
+
+    const generated: SplitContribution[] = [];
+    for (const mem of unpaidMembers) {
       const existingList = getContribsFor(mem.snap.id);
       const amt = base + (remainder > 0 ? 1 : 0);
       if (remainder > 0) remainder -= 1;
-      // Preserve already-paid entries if they already exist
-      if (existingList.length > 0 && existingList.every((e) => e.applied)) {
-        nextContribs.push(...existingList);
-        continue;
+      if (amt > 0) {
+        generated.push({
+          uid: mem.snap.ownerId,
+          charId: mem.snap.id,
+          charName: mem.snap.name,
+          source: existingList[0]?.source || (mem.system === 'spacetime' ? 'st_wallet' : 'bank'),
+          amountCr: amt,
+          applied: false,
+        });
       }
-      nextContribs.push({
-        uid: mem.snap.ownerId,
-        charId: mem.snap.id,
-        charName: mem.snap.name,
-        source: existingList[0]?.source || (mem.system === 'spacetime' ? 'st_wallet' : 'bank'),
-        amountCr: amt,
-        applied: false,
-      });
     }
 
+    const nextContribs = [...lockedEntries, ...generated];
     setBusyKey('split_equal');
     try {
       if (!linkedSplit) {
-        await onCreateLinkedSplit(stashItem, total, nextContribs);
+        await onCreateLinkedSplit(total, nextContribs);
       } else {
         await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
           contributions: nextContribs,
-          status: linkedSplit.status === 'settled' ? 'purchased' : linkedSplit.status,
+          status: computeNextSplitStatus(linkedSplit.status, total, nextContribs),
         });
       }
       setDraftAmounts({});
       setDraftMulti({});
-      onNotify(`Split ${total.toLocaleString()} Cr equally across ${count} party members.`);
+      onNotify(`Split ${remTotal.toLocaleString()} Cr equally across ${count} unpaid party member(s).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update split shares.');
     } finally {
@@ -437,7 +500,7 @@ const InlineStashSplitPanel: React.FC<{
     const cleanAmt = Math.max(0, Math.round(amountCr || 0));
     const existingList = getContribsFor(targetKey);
     if (existingList.some((e) => e.applied) && !payNow) {
-      onNotify('This share is already Paid. Click Refund / Edit first to change it.');
+      onNotify('This share is already Paid. Click Refund / Edit or Reassign first to change it.');
       return;
     }
 
@@ -482,18 +545,10 @@ const InlineStashSplitPanel: React.FC<{
         await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - cleanAmt);
       }
 
-      const nextPaidSum = nextList
-        .filter((c) => c.applied)
-        .reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0);
-      const nextStatus: 'open' | 'purchased' | 'settled' =
-        totalCostCr > 0 && nextPaidSum >= totalCostCr && nextList.length > 0 && nextList.every((c) => c.applied)
-          ? 'settled'
-          : linkedSplit?.status === 'purchased'
-            ? 'purchased'
-            : 'open';
+      const nextStatus = computeNextSplitStatus(linkedSplit?.status, totalCostCr, nextList);
 
       if (!linkedSplit) {
-        await onCreateLinkedSplit(stashItem, Math.max(totalCostCr, cleanAmt), nextList);
+        await onCreateLinkedSplit(Math.max(totalCostCr, cleanAmt), nextList);
       } else {
         await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
           contributions: nextList,
@@ -505,18 +560,18 @@ const InlineStashSplitPanel: React.FC<{
         applyPaidEntriesToActiveSheet(mem, [createdEntry]);
         onLogActivity?.(
           'purchase',
-          `${mem.snap.name} paid ${createdEntry.amountCr.toLocaleString()} Cr (${formatContributionPoolBreakdown([createdEntry])}) share for "${stashItem.name}"`
+          `${mem.snap.name} paid ${createdEntry.amountCr.toLocaleString()} Cr (${formatContributionPoolBreakdown([createdEntry])}) share for "${assetName}"`
         );
       } else if (payNow && targetKey === '__party_pool__' && cleanAmt > 0) {
         onLogActivity?.(
           'purchase',
-          `Party Credits Pool contributed ${cleanAmt.toLocaleString()} Cr toward "${stashItem.name}"`
+          `Party Credits Pool contributed ${cleanAmt.toLocaleString()} Cr toward "${assetName}"`
         );
         onNotify(`Deducted ${cleanAmt.toLocaleString()} Cr from Party Credits Pool.`);
       } else if (cleanAmt === 0) {
-        onNotify(`Cleared share on "${stashItem.name}".`);
+        onNotify(`Cleared share on "${assetName}".`);
       } else {
-        onNotify(`Updated share (${cleanAmt.toLocaleString()} Cr) on "${stashItem.name}".`);
+        onNotify(`Updated share (${cleanAmt.toLocaleString()} Cr) on "${assetName}".`);
       }
 
       setDraftAmounts((prev) => {
@@ -550,7 +605,7 @@ const InlineStashSplitPanel: React.FC<{
 
     const existingList = getContribsFor(key);
     if (existingList.some((e) => e.applied) && !payNow) {
-      onNotify('This share is already Paid. Click Refund / Edit first to change it.');
+      onNotify('This share is already Paid. Click Refund / Edit or Reassign first to change it.');
       return;
     }
 
@@ -590,18 +645,10 @@ const InlineStashSplitPanel: React.FC<{
     const nextList = [...contributions.filter((c) => c.charId !== key), ...created];
     setBusyKey(key);
     try {
-      const nextPaidSum = nextList
-        .filter((c) => c.applied)
-        .reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0);
-      const nextStatus: 'open' | 'purchased' | 'settled' =
-        totalCostCr > 0 && nextPaidSum >= totalCostCr && nextList.length > 0 && nextList.every((c) => c.applied)
-          ? 'settled'
-          : linkedSplit?.status === 'purchased'
-            ? 'purchased'
-            : 'open';
+      const nextStatus = computeNextSplitStatus(linkedSplit?.status, totalCostCr, nextList);
 
       if (!linkedSplit) {
-        await onCreateLinkedSplit(stashItem, Math.max(totalCostCr, sum), nextList);
+        await onCreateLinkedSplit(Math.max(totalCostCr, sum), nextList);
       } else {
         await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
           contributions: nextList,
@@ -613,13 +660,13 @@ const InlineStashSplitPanel: React.FC<{
         applyPaidEntriesToActiveSheet(mem, created);
         onLogActivity?.(
           'purchase',
-          `${mem.snap.name} paid ${sum.toLocaleString()} Cr (${formatContributionPoolBreakdown(created)}) for "${stashItem.name}"`
+          `${mem.snap.name} paid ${sum.toLocaleString()} Cr (${formatContributionPoolBreakdown(created)}) for "${assetName}"`
         );
       } else if (sum === 0) {
-        onNotify(`Cleared share on "${stashItem.name}".`);
+        onNotify(`Cleared share on "${assetName}".`);
       } else {
         onNotify(
-          `Updated multi-pool share (${sum.toLocaleString()} Cr: ${formatContributionPoolBreakdown(created)}) on "${stashItem.name}".`
+          `Updated multi-pool share (${sum.toLocaleString()} Cr: ${formatContributionPoolBreakdown(created)}) on "${assetName}".`
         );
       }
 
@@ -635,25 +682,32 @@ const InlineStashSplitPanel: React.FC<{
     }
   };
 
-  const handleRefundRow = async (
+  /** Refund own share (or Party Pool), OR unlock/reassign another player's paid share so someone else can pay for it */
+  const handleRefundOrReassignRow = async (
     entries: SplitContribution[],
-    mem: UnifiedMemberBalance | null
+    mem: UnifiedMemberBalance | null,
+    mode: 'refund_self' | 'reassign_other'
   ) => {
     if (!user || !linkedSplit || entries.length === 0) return;
     const targetCharId = entries[0].charId;
+    const reopenedStatus: 'open' | 'purchased' =
+      linkedSplit.status === 'open' ? 'open' : 'purchased';
+
     if (targetCharId === '__party_pool__') {
       const totalRefund = entries.reduce((s, e) => s + e.amountCr, 0);
       setBusyKey('__party_pool__');
       try {
         await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr + totalRefund);
-        const nextList = contributions.map((c) =>
-          c.charId === '__party_pool__' ? { ...c, applied: false } : c
-        );
+        const nextList = contributions.filter((c) => c.charId !== '__party_pool__');
         await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
           contributions: nextList,
-          status: 'open',
+          status: reopenedStatus,
         });
-        onNotify(`Refunded ${totalRefund.toLocaleString()} Cr to Party Credits Pool.`);
+        onLogActivity?.(
+          'purchase',
+          `Refunded ${totalRefund.toLocaleString()} Cr from "${assetName}" back to Party Credits Pool`
+        );
+        onNotify(`Refunded ${totalRefund.toLocaleString()} Cr to Party Credits Pool — funding is now unlocked to reassign.`);
       } catch (err) {
         onNotify(err instanceof Error ? err.message : 'Refund failed.');
       } finally {
@@ -662,20 +716,38 @@ const InlineStashSplitPanel: React.FC<{
       return;
     }
 
-    if (entries[0].uid !== user.uid) return;
+    const totalAmt = entries.reduce((s, e) => s + e.amountCr, 0);
     setBusyKey(targetCharId);
     try {
+      if (mode === 'reassign_other') {
+        const nextList = contributions.filter((c) => c.charId !== targetCharId);
+        await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
+          contributions: nextList,
+          status: reopenedStatus,
+        });
+        onLogActivity?.(
+          'purchase',
+          `Cleared ${entries[0].charName}'s ${totalAmt.toLocaleString()} Cr share on "${assetName}" for reassignment`
+        );
+        onNotify(
+          `Unlocked & cleared ${entries[0].charName}'s ${totalAmt.toLocaleString()} Cr share so another player can pay it. Have ${
+            mem?.snap.ownerName || entries[0].charName
+          } reverse their earlier sheet deduction if needed.`
+        );
+        return;
+      }
+
+      if (entries[0].uid !== user.uid) return;
       const nextList = contributions.map((c) =>
         c.charId === targetCharId ? { ...c, applied: false } : c
       );
       await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
         contributions: nextList,
-        status: 'open',
+        status: reopenedStatus,
       });
-      const totalRefund = entries.reduce((s, e) => s + e.amountCr, 0);
       if (mem?.system === 'spacetime') {
         onApplySpaceTimeWalletTx?.(
-          makeStWalletSplitTx(partyMeta.name, stashItem.name, totalRefund, true)
+          makeStWalletSplitTx(partyMeta.name, assetName, totalAmt, true)
         );
       } else {
         const bankRef = entries.filter((e) => e.source === 'bank').reduce((s, e) => s + e.amountCr, 0);
@@ -690,7 +762,7 @@ const InlineStashSplitPanel: React.FC<{
           onApplyJournalEntry?.({
             id: makeSafeId('jrn'),
             date: new Date().toISOString().slice(0, 10),
-            title: `Split Refund: ${stashItem.name}`,
+            title: `Split Refund: ${assetName}`,
             notes: `Refunded ${parts.join(' + ')} in Party "${partyMeta.name}".`,
             apDelta: 0,
             spDelta: 0,
@@ -702,14 +774,14 @@ const InlineStashSplitPanel: React.FC<{
         }
         if (loanRef > 0) {
           onNotify(
-            `Unlocked share for "${stashItem.name}". Remove the ${loanRef.toLocaleString()} Cr loan entry on your Loans panel if you are cancelling the financed portion.`
+            `Unlocked share for "${assetName}". Remove the ${loanRef.toLocaleString()} Cr loan entry on your Loans panel if you are cancelling the financed portion.`
           );
           return;
         }
       }
-      onNotify(`Refunded ${totalRefund.toLocaleString()} Cr share for "${stashItem.name}".`);
+      onNotify(`Refunded ${totalAmt.toLocaleString()} Cr share for "${assetName}" — you can now edit pools or clear it to 0 Cr.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not refund share.');
+      onNotify(err instanceof Error ? err.message : 'Could not update share.');
     } finally {
       setBusyKey(null);
     }
@@ -722,23 +794,28 @@ const InlineStashSplitPanel: React.FC<{
     <div className="mt-2 pt-2.5 border-t border-[var(--border-line)] space-y-2.5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num">
-          <span className="font-semibold text-[var(--ink-main)]">Split Cost</span>
+          <span className="font-semibold text-[var(--ink-main)]">Funding &amp; Split</span>
           <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
-          {!linkedSplit ? (
-            <label className="inline-flex items-center gap-1">
-              <span className="text-[var(--ink-muted)]">Total Cr</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={totalCostInput}
-                onChange={(e) => setTotalCostInput(e.target.value)}
-                className="w-24 px-1.5 py-0.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)]"
-              />
-            </label>
-          ) : (
-            <span>
-              Total <strong className="text-[var(--ink-main)]">{totalCostCr.toLocaleString()} Cr</strong>
-            </span>
+          <label className="inline-flex items-center gap-1">
+            <span className="text-[var(--ink-muted)]">Total Cr</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={totalCostInput}
+              disabled={!user}
+              onChange={(e) => setTotalCostInput(e.target.value)}
+              className="w-24 px-1.5 py-0.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-surface)] text-right"
+            />
+          </label>
+          {user && costDirty && (
+            <button
+              type="button"
+              disabled={busyKey === 'total_cost'}
+              onClick={() => void handleSaveTotalCost()}
+              className="px-2 py-0.5 text-[10.5px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+            >
+              Save Cost
+            </button>
           )}
           <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
           <span className="text-[var(--ok)]">
@@ -763,7 +840,7 @@ const InlineStashSplitPanel: React.FC<{
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {user && linkedSplit?.status !== 'settled' && (
+          {user && (
             <button
               type="button"
               disabled={busyKey === 'split_equal' || memberBalances.length === 0}
@@ -773,20 +850,14 @@ const InlineStashSplitPanel: React.FC<{
               Split Equally ({memberBalances.length})
             </button>
           )}
-          {user && linkedSplit && (linkedSplit.createdByUid === user.uid || partyMeta.ownerId === user.uid) && (
+          {user && linkedSplit && onClearLinkedSplit && (linkedSplit.createdByUid === user.uid || partyMeta.ownerId === user.uid) && (
             <button
               type="button"
               disabled={busyKey === 'clear_bill'}
               onClick={async () => {
                 setBusyKey('clear_bill');
                 try {
-                  await deletePartySplitPurchase(partyMeta.id, linkedSplit.id);
-                  await updatePartyStashItem(partyMeta.id, stashItem.id, {
-                    itemJson: withPartySharedMeta(stashItem.itemJson, {
-                      splitPurchaseId: '',
-                    }),
-                  });
-                  onNotify(`Cleared split bill for "${stashItem.name}".`);
+                  await onClearLinkedSplit();
                   onClose();
                 } catch (err) {
                   onNotify(err instanceof Error ? err.message : 'Could not clear split bill.');
@@ -803,7 +874,7 @@ const InlineStashSplitPanel: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            title="Collapse split panel"
+            title="Collapse funding panel"
             className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-main)] border border-[var(--border-line)] bg-[var(--bg-surface)] cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -831,20 +902,21 @@ const InlineStashSplitPanel: React.FC<{
                 <span className="text-[11px] font-mono-num font-semibold text-[var(--ok)]">
                   Paid {poolEntry.amountCr.toLocaleString()} Cr
                 </span>
-                {user && linkedSplit?.status !== 'settled' && (
+                {user && (
                   <button
                     type="button"
                     disabled={busyKey === '__party_pool__'}
-                    onClick={() => void handleRefundRow([poolEntry], null)}
-                    className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
+                    onClick={() => void handleRefundOrReassignRow([poolEntry], null, 'refund_self')}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                    title="Refund back to Party Credits Pool so players can pay instead"
                   >
-                    Refund
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Refund to Pool</span>
                   </button>
                 )}
               </>
             ) : (
-              user &&
-              linkedSplit?.status !== 'settled' && (
+              user && (
                 <>
                   <input
                     type="text"
@@ -856,6 +928,19 @@ const InlineStashSplitPanel: React.FC<{
                     placeholder="0 Cr"
                     className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
                   />
+                  {remainingToPledge > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const add = Math.min(remainingToPledge, Math.max(0, partyMeta.partyCreditsCr));
+                        setDraftAmounts((prev) => ({ ...prev, __party_pool__: String(add) }));
+                      }}
+                      title="Fill remaining balance from Party Credits Pool"
+                      className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                    >
+                      +Rem
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busyKey === '__party_pool__' || (Number(poolDraftVal) || 0) <= 0}
@@ -948,15 +1033,28 @@ const InlineStashSplitPanel: React.FC<{
                             {formatContributionPoolBreakdown(memberEntries)})
                           </span>
                         </span>
-                        {isOwn && linkedSplit?.status !== 'settled' && (
+                        {isOwn && user && (
                           <button
                             type="button"
                             disabled={busyKey === key}
-                            onClick={() => void handleRefundRow(memberEntries, mem)}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                            onClick={() => void handleRefundOrReassignRow(memberEntries, mem, 'refund_self')}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                            title="Refund onto your sheet and unlock so you can change pools or let someone else pay"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>Refund / Edit</span>
+                          </button>
+                        )}
+                        {!isOwn && user && (
+                          <button
+                            type="button"
+                            disabled={busyKey === key}
+                            onClick={() => void handleRefundOrReassignRow(memberEntries, mem, 'reassign_other')}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--warn)] hover:border-[var(--warn)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                            title="Unlock & clear this share so another player can pay for it instead"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reassign</span>
                           </button>
                         )}
                       </>
@@ -965,7 +1063,7 @@ const InlineStashSplitPanel: React.FC<{
                         {mem.system === 'corps' ? (
                           <select
                             value={src}
-                            disabled={!user || linkedSplit?.status === 'settled'}
+                            disabled={!user}
                             onChange={(e) => {
                               const nextSrc = e.target.value as SplitRowSourceChoice;
                               setDraftSources((prev) => ({ ...prev, [key]: nextSrc }));
@@ -1001,14 +1099,29 @@ const InlineStashSplitPanel: React.FC<{
                               type="text"
                               inputMode="numeric"
                               value={draftVal}
-                              disabled={!user || linkedSplit?.status === 'settled'}
+                              disabled={!user}
                               onChange={(e) =>
                                 setDraftAmounts((prev) => ({ ...prev, [key]: e.target.value }))
                               }
                               placeholder="0 Cr"
                               className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
                             />
-                            {user && linkedSplit?.status !== 'settled' && (
+                            {user && remainingToPledge > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftAmounts((prev) => ({
+                                    ...prev,
+                                    [key]: String(memberPledgedTotal + remainingToPledge),
+                                  }))
+                                }
+                                title="Fill remaining unallocated Cr"
+                                className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                              >
+                                +Rem
+                              </button>
+                            )}
+                            {user && (
                               <button
                                 type="button"
                                 disabled={busyKey === key}
@@ -1026,7 +1139,7 @@ const InlineStashSplitPanel: React.FC<{
                                 Set
                               </button>
                             )}
-                            {isOwn && linkedSplit?.status !== 'settled' && (
+                            {isOwn && (
                               <button
                                 type="button"
                                 disabled={busyKey === key || numVal <= 0}
@@ -1067,7 +1180,7 @@ const InlineStashSplitPanel: React.FC<{
                           type="text"
                           inputMode="numeric"
                           value={multiDraft.goods}
-                          disabled={!user || linkedSplit?.status === 'settled'}
+                          disabled={!user}
                           onChange={(e) =>
                             setDraftMulti((prev) => ({
                               ...prev,
@@ -1084,7 +1197,7 @@ const InlineStashSplitPanel: React.FC<{
                           type="text"
                           inputMode="numeric"
                           value={multiDraft.bank}
-                          disabled={!user || linkedSplit?.status === 'settled'}
+                          disabled={!user}
                           onChange={(e) =>
                             setDraftMulti((prev) => ({
                               ...prev,
@@ -1101,7 +1214,7 @@ const InlineStashSplitPanel: React.FC<{
                           type="text"
                           inputMode="numeric"
                           value={multiDraft.loan}
-                          disabled={!user || linkedSplit?.status === 'settled'}
+                          disabled={!user}
                           onChange={(e) =>
                             setDraftMulti((prev) => ({
                               ...prev,
@@ -1118,7 +1231,7 @@ const InlineStashSplitPanel: React.FC<{
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {user && linkedSplit?.status !== 'settled' && remainingToPledge > 0 && (
+                      {user && remainingToPledge > 0 && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1135,7 +1248,7 @@ const InlineStashSplitPanel: React.FC<{
                           Rest → Loan
                         </button>
                       )}
-                      {user && linkedSplit?.status !== 'settled' && (
+                      {user && (
                         <button
                           type="button"
                           disabled={busyKey === key}
@@ -1147,7 +1260,7 @@ const InlineStashSplitPanel: React.FC<{
                           Set
                         </button>
                       )}
-                      {isOwn && linkedSplit?.status !== 'settled' && (
+                      {isOwn && (
                         <button
                           type="button"
                           disabled={busyKey === key || multiTotal <= 0}
@@ -3082,11 +3195,11 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
               <Split className="w-3 h-3" />
               <span>
                 {isSplitExpanded
-                  ? 'Hide Split'
+                  ? 'Hide Funding'
                   : myUnpaidContrib
                     ? `Pay ${myUnpaidContrib.amountCr.toLocaleString()} Cr`
                     : linkedSplit
-                      ? 'Split Shares'
+                      ? 'Edit Funding'
                       : 'Split Cost'}
               </span>
               {(linkedSplit || isSplitExpanded) &&
@@ -3162,15 +3275,33 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
         )}
 
         {isSplitExpanded && (
-          <InlineStashSplitPanel
+          <EditableSplitFundingPanel
             user={user}
             partyMeta={partyMeta}
-            stashItem={st}
+            assetName={st.name}
+            defaultTotalCostCr={
+              Math.max(0, Number(st.unitCostCr) || 0) * Math.max(1, Math.round(st.qty || 1))
+            }
             linkedSplit={linkedSplit}
             memberBalances={memberBalances}
             activeCharRecordId={activeCharRecordId}
             activeSpaceTimeRecordId={activeSpaceTimeRecordId}
-            onCreateLinkedSplit={handleCreateLinkedSplitForStash}
+            onCreateLinkedSplit={(totalCostCr, contribs) =>
+              handleCreateLinkedSplitForStash(st, totalCostCr, contribs)
+            }
+            onClearLinkedSplit={
+              linkedSplit
+                ? async () => {
+                    await deletePartySplitPurchase(partyMeta.id, linkedSplit.id);
+                    await updatePartyStashItem(partyMeta.id, st.id, {
+                      itemJson: withPartySharedMeta(st.itemJson, {
+                        splitPurchaseId: '',
+                      }),
+                    });
+                    onNotify(`Cleared split bill for "${st.name}".`);
+                  }
+                : undefined
+            }
             onApplyJournalEntry={onApplyJournalEntry}
             onAddLoanToActiveCharacter={onAddLoanToActiveCharacter}
             onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}

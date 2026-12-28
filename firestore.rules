@@ -2674,7 +2674,7 @@ service cloud.firestore {
           );
       }
 
-      // Split-cost collaborative purchases (terminal state locked once settled)
+      // Split-cost collaborative purchases (funding remains editable after purchase/settlement so players can switch payers or pools)
       match /split_purchases/{purchaseId} {
         allow get: if isValidShareCode(partyCode)
           && isValidDocId(purchaseId)
@@ -2688,14 +2688,13 @@ service cloud.firestore {
           && isValidDocId(purchaseId)
           && isValidPartySplitPurchase(incoming(), partyCode, purchaseId)
           && incoming().createdByUid == request.auth.uid
-          && incoming().status in ['open', 'purchased']
+          && incoming().status in ['open', 'purchased', 'settled']
           && isPartyActiveOrOwner(partyCode)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidShareCode(partyCode)
           && isValidDocId(purchaseId)
-          && existing().status != 'settled'
           && isValidPartySplitPurchase(incoming(), partyCode, purchaseId)
           && isPartyActiveOrOwner(partyCode)
           && incoming().id == existing().id
@@ -2710,9 +2709,9 @@ service cloud.firestore {
               'deliveryTarget', 'recipientCharId', 'recipientCharName', 'contributionsJson',
               'status', 'updatedAt'
             ])) ||
-            // Action 2: Mark individual member payment deduction applied after purchase (until settled)
-            (existing().status == 'purchased' && incoming().status in ['purchased', 'settled'] && incoming().diff(existing()).affectedKeys().hasOnly([
-              'contributionsJson', 'status', 'updatedAt'
+            // Action 2: Edit funding, refund/reassign payers, or adjust cost after purchase or settlement
+            (existing().status in ['purchased', 'settled'] && incoming().status in ['purchased', 'settled'] && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalCostCr', 'contributionsJson', 'status', 'updatedAt'
             ]))
           );
         allow delete: if isVerified()

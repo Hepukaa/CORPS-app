@@ -18,22 +18,30 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  CharJournalEntry,
   CharLinkedVehicle,
+  CharLoanEntry,
   CorpsCharacter,
   VEHICLE_HIT_LOC_META,
 } from '../engine/characterMath';
+import type { SpaceTimeCharacter, STWalletTx } from '../engine/spacetimeMath';
 import { CORPS_CORE_ITEMS, CorpsCoreItem } from '../data/corpsCoreItems';
 import {
   PartyCollection,
   PartySharedItem,
+  PartySplitPurchase,
   PartyVehicleCargoEntry,
   PartyVehicleExtraData,
   PartyVehicleKind,
   PartyVehicleRecord,
   SavedBuild,
+  SharedCharacterSnapshot,
+  SplitContribution,
   SplitDeliveryTarget,
   addPartyVehicle,
+  createPartySplitPurchase,
   defaultPartyVehicleComponentDamage,
+  deletePartySplitPurchase,
   deletePartyVehicle,
   makeSafeId,
   parsePartyVehicleExtraData,
@@ -41,7 +49,12 @@ import {
   updatePartyCredits,
   updatePartyVehicle,
 } from '../lib/storage';
+import {
+  getUnifiedPartyMemberBalances,
+  parseSplitContributions,
+} from '../lib/partySharedGear';
 import type { ParsedPartyMember } from './PartyCollaborationPanels';
+import { EditableSplitFundingPanel } from './PartyStashGearHub';
 
 /** Shared payload shape for pre-filling Split-Bill purchases from Group Vehicles or Party Stash */
 export interface SplitBillPrefillDraft {
@@ -281,10 +294,18 @@ interface PartyVehiclesTabProps {
   partyMeta: PartyCollection;
   vehicles: PartyVehicleRecord[];
   members: ParsedPartyMember[];
+  partyMembers?: SharedCharacterSnapshot[];
+  partySplitPurchases?: PartySplitPurchase[];
   allBuilds: SavedBuild[];
   partySharedItems: PartySharedItem[];
   activeCharacter: CorpsCharacter;
+  activeCharRecordId?: string | null;
+  activeSpaceTimeCharacter?: SpaceTimeCharacter | null;
+  activeSpaceTimeRecordId?: string | null;
   onStartSplitBill: (draft: SplitBillPrefillDraft) => void;
+  onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
+  onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onNotify: (msg: string) => void;
   onLogActivity?: (summary: string, detail?: string) => void;
 }
@@ -294,10 +315,18 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
   partyMeta,
   vehicles,
   members,
+  partyMembers,
+  partySplitPurchases = [],
   allBuilds,
   partySharedItems,
   activeCharacter,
+  activeCharRecordId = null,
+  activeSpaceTimeCharacter = null,
+  activeSpaceTimeRecordId = null,
   onStartSplitBill,
+  onApplyJournalEntry,
+  onAddLoanToActiveCharacter,
+  onApplySpaceTimeWalletTx,
   onNotify,
   onLogActivity,
 }) => {
@@ -327,12 +356,46 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
   const [customWeapons, setCustomWeapons] = useState('');
   const [customNotes, setCustomNotes] = useState('');
 
-  // Per-vehicle inline edit & cargo add state
+  // Per-vehicle inline edit, funding editor & cargo add state
   const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<GroupVehicleDraftPayload | null>(null);
+  const [expandedFundingIds, setExpandedFundingIds] = useState<Record<string, boolean>>({});
   const [cargoInputs, setCargoInputs] = useState<
     Record<string, { name: string; qty: string; massKg: string; notes: string }>
   >({});
+
+  const memberBalances = useMemo(() => {
+    const rawSnaps = partyMembers && partyMembers.length > 0 ? partyMembers : members.map((m) => m.snap);
+    return getUnifiedPartyMemberBalances(rawSnaps, {
+      corpsCharId: activeCharRecordId,
+      corpsChar: activeCharacter,
+      stCharId: activeSpaceTimeRecordId,
+      stChar: activeSpaceTimeCharacter,
+    });
+  }, [
+    partyMembers,
+    members,
+    activeCharRecordId,
+    activeCharacter,
+    activeSpaceTimeRecordId,
+    activeSpaceTimeCharacter,
+  ]);
+
+  const findLinkedVehicleSplit = (
+    v: PartyVehicleRecord,
+    extra: PartyVehicleExtraData
+  ): PartySplitPurchase | null => {
+    if (extra.splitPurchaseId) {
+      const byId = partySplitPurchases.find((sp) => sp.id === extra.splitPurchaseId);
+      if (byId) return byId;
+    }
+    const normName = v.name.trim().toLowerCase();
+    return (
+      partySplitPurchases.find(
+        (sp) => sp.deliveryTarget === 'vehicle' && sp.itemName.trim().toLowerCase() === normName
+      ) || null
+    );
+  };
 
   // Combine user's saved VDS builds + vehicle builds shared in party folders
   const vdsBuilds = useMemo(() => {
@@ -409,14 +472,38 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
     }
     setBusy(true);
     try {
+      let splitPurchaseId: string | undefined;
       if (paymentMode === 'party_pool' && draft.costCr > 0) {
         await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - draft.costCr);
+        splitPurchaseId = await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
+          itemName: draft.name.trim(),
+          totalCostCr: draft.costCr,
+          unitMassKg: draft.massKg,
+          category: 'vehicle',
+          notes: draft.notes,
+          itemJson: serializeVehicleDraftForSplit(draft),
+          deliveryTarget: 'vehicle',
+          recipientCharId: '',
+          recipientCharName: '',
+          contributions: [
+            {
+              uid: '__party_pool__',
+              charId: '__party_pool__',
+              charName: 'Party Credits Pool',
+              source: 'party_credits',
+              amountCr: draft.costCr,
+              applied: true,
+            },
+          ],
+          status: 'settled',
+        });
       }
       const extra: PartyVehicleExtraData = {
         componentDamage: defaultPartyVehicleComponentDamage(),
         assignedDriver: '',
         cargoManifest: [],
         sourceLabel: draft.sourceLabel || 'Group Fleet',
+        ...(splitPurchaseId ? { splitPurchaseId } : {}),
       };
       await addPartyVehicle(user.uid, displayName, partyMeta.id, {
         ...draft,
@@ -1016,6 +1103,16 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
             );
             const isEditing = editingVehicleId === v.id && editDraft !== null;
             const cargoInp = cargoInputs[v.id] || { name: '', qty: '1', massKg: '0', notes: '' };
+            const linkedSplit = findLinkedVehicleSplit(v, extra);
+            const splitContribs = parseSplitContributions(linkedSplit);
+            const splitPaidCr = splitContribs
+              .filter((c) => c.applied)
+              .reduce((s, c) => s + Math.max(0, Math.round(Number(c.amountCr) || 0)), 0);
+            const splitTotalCr = linkedSplit ? linkedSplit.totalCostCr : v.costCr;
+            const isFundingOpen = Boolean(expandedFundingIds[v.id]);
+            const paidNames = Array.from(
+              new Set(splitContribs.filter((c) => c.applied).map((c) => c.charName))
+            );
 
             return (
               <div
@@ -1049,6 +1146,18 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
                           {v.massKg.toLocaleString()} kg
                         </span>
                       )}
+                      {linkedSplit && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-mono-num border ${
+                            splitTotalCr > 0 && splitPaidCr >= splitTotalCr
+                              ? 'border-[var(--ok)]/60 bg-[var(--ok)]/10 text-[var(--ok)]'
+                              : 'border-[var(--warn)]/60 bg-[var(--warn)]/10 text-[var(--warn)]'
+                          }`}
+                        >
+                          Paid {splitPaidCr.toLocaleString()} / {splitTotalCr.toLocaleString()} Cr
+                          {paidNames.length > 0 ? ` (${paidNames.join(', ')})` : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--ink-muted)] mt-0.5">
                       {v.speedSummary || 'Speed —'} · {v.armorSummary || 'Armor —'}
@@ -1066,7 +1175,28 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
                   </div>
 
                   {user && (
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedFundingIds((prev) => ({ ...prev, [v.id]: !prev[v.id] }))
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-semibold border cursor-pointer ${
+                          isFundingOpen
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                        }`}
+                        title="Edit who paid for this vehicle, switch funding pools, refund shares, or split its cost"
+                      >
+                        <Split className="w-3 h-3" />
+                        <span>
+                          {isFundingOpen
+                            ? 'Hide Funding'
+                            : linkedSplit
+                              ? 'Edit Funding'
+                              : 'Funding / Split'}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => (isEditing ? setEditingVehicleId(null) : startEditing(v))}
@@ -1092,6 +1222,95 @@ export const PartyVehiclesTab: React.FC<PartyVehiclesTabProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Inline Editable Funding & Split Panel */}
+                {isFundingOpen && (
+                  <EditableSplitFundingPanel
+                    user={user}
+                    partyMeta={partyMeta}
+                    assetName={v.name}
+                    defaultTotalCostCr={v.costCr}
+                    linkedSplit={linkedSplit}
+                    memberBalances={memberBalances}
+                    activeCharRecordId={activeCharRecordId}
+                    activeSpaceTimeRecordId={activeSpaceTimeRecordId}
+                    onCreateLinkedSplit={async (totalCostCr, contributions: SplitContribution[]) => {
+                      if (!user) return;
+                      const paidSum = contributions
+                        .filter((c) => c.applied)
+                        .reduce((s, c) => s + Math.max(0, Math.round(Number(c.amountCr) || 0)), 0);
+                      const allPaid =
+                        totalCostCr > 0 &&
+                        paidSum >= totalCostCr &&
+                        contributions.length > 0 &&
+                        contributions.every((c) => c.applied);
+                      const createdId = await createPartySplitPurchase(
+                        user.uid,
+                        displayName,
+                        partyMeta.id,
+                        {
+                          itemName: v.name,
+                          totalCostCr,
+                          unitMassKg: v.massKg,
+                          category: 'vehicle',
+                          notes: v.notes,
+                          itemJson: serializeVehicleDraftForSplit({
+                            name: v.name,
+                            kind: v.kind,
+                            tl: v.tl,
+                            costCr: totalCostCr,
+                            massKg: v.massKg,
+                            speedSummary: v.speedSummary,
+                            armorSummary: v.armorSummary,
+                            passengers: v.passengers,
+                            cargoCapacityKg: v.cargoCapacityKg,
+                            fuelCurrent: v.fuelCurrent,
+                            fuelMax: v.fuelMax,
+                            fuelUnit: v.fuelUnit,
+                            mountedWeapons: v.mountedWeapons,
+                            notes: v.notes,
+                            sourceBuildId: v.sourceBuildId,
+                            sourceLabel: extra.sourceLabel || 'Group Fleet',
+                          }),
+                          deliveryTarget: 'vehicle',
+                          recipientCharId: '',
+                          recipientCharName: '',
+                          contributions,
+                          status: allPaid ? 'settled' : 'purchased',
+                        }
+                      );
+                      const nextExtra: PartyVehicleExtraData = {
+                        ...extra,
+                        splitPurchaseId: createdId,
+                      };
+                      await updatePartyVehicle(partyMeta.id, v.id, {
+                        costCr: totalCostCr,
+                        vehicleJson: JSON.stringify(nextExtra),
+                      });
+                    }}
+                    onClearLinkedSplit={async () => {
+                      if (linkedSplit) {
+                        await deletePartySplitPurchase(partyMeta.id, linkedSplit.id);
+                      }
+                      if (extra.splitPurchaseId) {
+                        const nextExtra: PartyVehicleExtraData = { ...extra };
+                        delete nextExtra.splitPurchaseId;
+                        await updatePartyVehicle(partyMeta.id, v.id, {
+                          vehicleJson: JSON.stringify(nextExtra),
+                        });
+                      }
+                      setExpandedFundingIds((prev) => ({ ...prev, [v.id]: false }));
+                    }}
+                    onApplyJournalEntry={onApplyJournalEntry}
+                    onAddLoanToActiveCharacter={onAddLoanToActiveCharacter}
+                    onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
+                    onLogActivity={(_, summary, detail) => onLogActivity?.(summary, detail)}
+                    onClose={() =>
+                      setExpandedFundingIds((prev) => ({ ...prev, [v.id]: false }))
+                    }
+                    onNotify={onNotify}
+                  />
+                )}
 
                 {/* Inline Specs Editor */}
                 {isEditing && editDraft && (

@@ -7,6 +7,7 @@ import {
   Check,
   Coins,
   Copy,
+  Edit3,
   Eye,
   EyeOff,
   Hand,
@@ -678,6 +679,9 @@ export const PartySplitPurchasePanel: React.FC<{
   const [openMultiDrafts, setOpenMultiDrafts] = useState<
     Record<string, Record<string, { goods: string; bank: string; loan: string }>>
   >({});
+  // Toggleable funding editor & total cost drafts for already-purchased / settled bills
+  const [editingBillIds, setEditingBillIds] = useState<Record<string, boolean>>({});
+  const [billCostDrafts, setBillCostDrafts] = useState<Record<string, string>>({});
 
   // Apply incoming prefill draft from Group Vehicles or Party Stash
   useEffect(() => {
@@ -1028,6 +1032,23 @@ export const PartySplitPurchasePanel: React.FC<{
     onApplyJournalEntry(makeDeductionJournalEntry(purchaseName, c, isRefund));
   };
 
+  /** Computes next split status without ever reverting a purchased/settled bill back to 'open' */
+  const nextBillStatus = (
+    existingStatus: PartySplitPurchase['status'],
+    billTotalCostCr: number,
+    nextList: SplitContribution[]
+  ): PartySplitPurchase['status'] => {
+    if (existingStatus === 'open') return 'open';
+    const paidSum = nextList
+      .filter((c) => c.applied)
+      .reduce((s, c) => s + Math.max(0, Math.round(Number(c.amountCr) || 0)), 0);
+    const allApplied = nextList.length > 0 && nextList.every((c) => c.applied);
+    if (billTotalCostCr > 0 && paidSum >= billTotalCostCr && allApplied) {
+      return 'settled';
+    }
+    return 'purchased';
+  };
+
   /** Delivers a completed split purchase to Group Vehicles, Party Stash, or the active recipient character */
   const deliverSplitPurchaseItem = async (opts: {
     itemName: string;
@@ -1040,6 +1061,7 @@ export const PartySplitPurchasePanel: React.FC<{
     recipientCharId: string;
     recipientCharName: string;
     equipFallback?: CharEquipmentItem;
+    splitPurchaseId?: string;
   }) => {
     if (!user) return;
     if (opts.deliveryTarget === 'vehicle') {
@@ -1057,6 +1079,7 @@ export const PartySplitPurchasePanel: React.FC<{
           assignedDriver: '',
           cargoManifest: [],
           sourceLabel: draft.sourceLabel || 'Split Purchase',
+          ...(opts.splitPurchaseId ? { splitPurchaseId: opts.splitPurchaseId } : {}),
         }),
       });
       return 'Group Vehicles';
@@ -1087,8 +1110,11 @@ export const PartySplitPurchasePanel: React.FC<{
         ? withPartySharedMeta(opts.itemJson, {
             sharedAcrossParty: true,
             sourceSystem: 'corps',
+            ...(opts.splitPurchaseId ? { splitPurchaseId: opts.splitPurchaseId } : {}),
           })
-        : opts.itemJson;
+        : opts.splitPurchaseId
+          ? withPartySharedMeta(opts.itemJson, { splitPurchaseId: opts.splitPurchaseId })
+          : opts.itemJson;
 
     await addPartyStashItem(user.uid, displayName, partyMeta.id, {
       name: opts.itemName,
@@ -1169,6 +1195,28 @@ export const PartySplitPurchasePanel: React.FC<{
           return c;
         });
 
+        const paidSum = finalContribs
+          .filter((c) => c.applied)
+          .reduce((s, c) => s + c.amountCr, 0);
+        const allApplied =
+          finalContribs.length > 0 &&
+          finalContribs.every((c) => c.applied) &&
+          (numericTotalCost === 0 || paidSum >= numericTotalCost);
+
+        const createdSplitId = await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
+          itemName: itemName.trim(),
+          totalCostCr: numericTotalCost,
+          unitMassKg: massKg,
+          category,
+          notes: itemNotes.trim(),
+          itemJson,
+          deliveryTarget,
+          recipientCharId: targetMember?.snap.id || '',
+          recipientCharName: targetMember?.snap.name || '',
+          contributions: finalContribs,
+          status: allApplied ? 'settled' : 'purchased',
+        });
+
         const destinationLabel = await deliverSplitPurchaseItem({
           itemName: itemName.trim(),
           totalCostCr: numericTotalCost,
@@ -1180,22 +1228,9 @@ export const PartySplitPurchasePanel: React.FC<{
           recipientCharId: targetMember?.snap.id || '',
           recipientCharName: targetMember?.snap.name || '',
           equipFallback: equip,
+          splitPurchaseId: createdSplitId,
         });
 
-        const allApplied = finalContribs.every((c) => c.applied);
-        await createPartySplitPurchase(user.uid, displayName, partyMeta.id, {
-          itemName: itemName.trim(),
-          totalCostCr: numericTotalCost,
-          unitMassKg: massKg,
-          category,
-          notes: itemNotes.trim(),
-          itemJson,
-          deliveryTarget,
-          recipientCharId: targetMember?.snap.id || '',
-          recipientCharName: targetMember?.snap.name || '',
-          contributions: finalContribs,
-          status: 'purchased',
-        });
         onLogActivity?.(
           `${displayName} completed split purchase "${itemName.trim()}" (${numericTotalCost.toLocaleString()} Cr → ${destinationLabel})`
         );
@@ -1229,6 +1264,7 @@ export const PartySplitPurchasePanel: React.FC<{
       setItemName('');
       setItemNotes('');
       setContribAmounts({});
+      setContribMulti({});
       setPrefilledPayload(null);
       setSelectedBuildId('');
       setSelectedCoreId('');
@@ -1239,7 +1275,7 @@ export const PartySplitPurchasePanel: React.FC<{
     }
   };
 
-  /** Updates a single contributor's dedicated Cr pledge (single or multi-pool) on an OPEN split bill */
+  /** Updates a single contributor's dedicated Cr pledge or payment (single or multi-pool) on ANY split bill (open, purchased, or settled) */
   const handleSaveMemberPledgeOnOpenBill = async (
     sp: PartySplitPurchase,
     targetKey: string, // charId OR '__party_pool__'
@@ -1248,7 +1284,7 @@ export const PartySplitPurchasePanel: React.FC<{
     payNow: boolean,
     multiPools?: { goods: number; bank: number; loan: number }
   ) => {
-    if (!user || sp.status !== 'open') return;
+    if (!user) return;
     let list: SplitContribution[] = [];
     try {
       list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
@@ -1257,12 +1293,13 @@ export const PartySplitPurchasePanel: React.FC<{
     }
     const existingEntries = list.filter((c) => c.charId === targetKey);
     if (existingEntries.some((e) => e.applied) && !payNow) {
-      onNotify('This share is already marked Paid. Click "Refund / Edit" first to change it.');
+      onNotify('This share is already marked Paid. Refund or Reassign it first to change it.');
       return;
     }
 
     let nextList = list.filter((c) => c.charId !== targetKey);
     const createdEntries: SplitContribution[] = [];
+    let poolDeductCr = 0;
 
     if (multiPools && targetKey !== '__party_pool__') {
       const mem = memberBalances.find((m) => m.snap.id === targetKey);
@@ -1306,13 +1343,22 @@ export const PartySplitPurchasePanel: React.FC<{
       const cleanAmt = Math.max(0, Math.round(amountCr || 0));
       if (cleanAmt > 0) {
         if (targetKey === '__party_pool__') {
+          if (payNow && sp.status !== 'open') {
+            if (partyMeta.partyCreditsCr < cleanAmt) {
+              onNotify(
+                `Party Credits Pool only has ${partyMeta.partyCreditsCr.toLocaleString()} Cr available.`
+              );
+              return;
+            }
+            poolDeductCr = cleanAmt;
+          }
           createdEntries.push({
             uid: '__party_pool__',
             charId: '__party_pool__',
             charName: 'Party Credits Pool',
             source: 'party_credits',
             amountCr: cleanAmt,
-            applied: false,
+            applied: poolDeductCr > 0,
           });
         } else {
           const mem = memberBalances.find((m) => m.snap.id === targetKey);
@@ -1335,14 +1381,26 @@ export const PartySplitPurchasePanel: React.FC<{
 
     setBusy(true);
     try {
+      if (poolDeductCr > 0) {
+        await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr - poolDeductCr);
+      }
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: nextList,
+        status: nextBillStatus(sp.status, sp.totalCostCr, nextList),
       });
       const paidMine = createdEntries.filter((c) => c.applied && c.uid === user.uid);
-      if (paidMine.length > 0) {
+      if (poolDeductCr > 0) {
+        onLogActivity?.(
+          `${displayName} paid ${poolDeductCr.toLocaleString()} Cr from Party Credits Pool toward "${sp.itemName}"`
+        );
+        onNotify(`Paid ${poolDeductCr.toLocaleString()} Cr from Party Credits Pool toward "${sp.itemName}".`);
+      } else if (paidMine.length > 0) {
         for (const c of paidMine) {
           applyContributionToSheet(sp.itemName, c);
         }
+        onLogActivity?.(
+          `${displayName} paid ${totalCleanAmt.toLocaleString()} Cr toward "${sp.itemName}"`
+        );
         onNotify(
           `Paid your ${totalCleanAmt.toLocaleString()} Cr share for "${sp.itemName}" onto ${
             activeCharacter.name || paidMine[0].charName
@@ -1373,9 +1431,9 @@ export const PartySplitPurchasePanel: React.FC<{
     }
   };
 
-  /** Refunds a player's already-paid share(s) on an OPEN bill so they can edit or cancel */
+  /** Refunds a player's already-paid share(s) on ANY split bill (open, purchased, or settled) so they can edit or reassign */
   const handleRefundMyOpenShare = async (sp: PartySplitPurchase, entries: SplitContribution[]) => {
-    if (!user || sp.status !== 'open' || entries.length === 0) return;
+    if (!user || entries.length === 0) return;
     const first = entries[0];
     if (first.uid !== user.uid) return;
     let list: SplitContribution[] = [];
@@ -1391,6 +1449,7 @@ export const PartySplitPurchasePanel: React.FC<{
     try {
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: nextList,
+        status: nextBillStatus(sp.status, sp.totalCostCr, nextList),
       });
       let hadLoan = false;
       let totalRefund = 0;
@@ -1403,6 +1462,9 @@ export const PartySplitPurchasePanel: React.FC<{
           applyContributionToSheet(sp.itemName, e, true);
         }
       }
+      onLogActivity?.(
+        `${displayName} refunded ${totalRefund.toLocaleString()} Cr on "${sp.itemName}" to edit funding`
+      );
       onNotify(
         `Unlocked ${totalRefund.toLocaleString()} Cr share on "${sp.itemName}".${
           hadLoan ? ' Remove the financed Loan entry on your Loans panel if cancelling it.' : ''
@@ -1415,9 +1477,100 @@ export const PartySplitPurchasePanel: React.FC<{
     }
   };
 
-  /** Splits remaining unpaid cost evenly among members on an OPEN bill */
+  /** Refunds an already-paid Party Credits Pool share back into the Party Credits Pool */
+  const handleRefundPoolOnBill = async (sp: PartySplitPurchase, poolEntry: SplitContribution) => {
+    if (!user || !poolEntry.applied || poolEntry.amountCr <= 0) return;
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      return;
+    }
+    const nextList = list.filter((c) => c.charId !== '__party_pool__');
+    setBusy(true);
+    try {
+      await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr + poolEntry.amountCr);
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: nextList,
+        status: nextBillStatus(sp.status, sp.totalCostCr, nextList),
+      });
+      onLogActivity?.(
+        `${displayName} refunded ${poolEntry.amountCr.toLocaleString()} Cr back to Party Credits Pool from "${sp.itemName}"`
+      );
+      onNotify(
+        `Refunded ${poolEntry.amountCr.toLocaleString()} Cr back to the Party Credits Pool on "${sp.itemName}".`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not refund Party Pool share.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Clears another player's paid share so someone else can take over paying for an already-purchased bill */
+  const handleReassignMemberOnBill = async (sp: PartySplitPurchase, entries: SplitContribution[]) => {
+    if (!user || entries.length === 0) return;
+    const first = entries[0];
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      return;
+    }
+    const nextList = list.filter((c) => c.charId !== first.charId);
+    const totalAmt = entries.reduce((s, e) => s + (Number(e.amountCr) || 0), 0);
+    setBusy(true);
+    try {
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        contributions: nextList,
+        status: nextBillStatus(sp.status, sp.totalCostCr, nextList),
+      });
+      onLogActivity?.(
+        `${displayName} cleared ${first.charName}'s ${totalAmt.toLocaleString()} Cr share on "${sp.itemName}" for reassignment`
+      );
+      onNotify(
+        `Cleared ${first.charName}'s ${totalAmt.toLocaleString()} Cr share so another player can pay it. Ask ${first.charName} to remove or reverse their earlier journal/loan entry on their sheet.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not reassign share.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Updates the total Cr cost of a split bill (open, purchased, or settled) */
+  const handleSaveBillTotalCost = async (sp: PartySplitPurchase) => {
+    if (!user) return;
+    const raw = billCostDrafts[sp.id];
+    const nextTotal = Math.max(0, Math.round(Number(raw ?? sp.totalCostCr) || 0));
+    let list: SplitContribution[] = [];
+    try {
+      list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
+    } catch {
+      list = [];
+    }
+    setBusy(true);
+    try {
+      await updatePartySplitPurchase(partyMeta.id, sp.id, {
+        totalCostCr: nextTotal,
+        status: nextBillStatus(sp.status, nextTotal, list),
+      });
+      setBillCostDrafts((prev) => {
+        const next = { ...prev };
+        delete next[sp.id];
+        return next;
+      });
+      onNotify(`Updated "${sp.itemName}" total cost to ${nextTotal.toLocaleString()} Cr.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update total cost.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Splits remaining unpaid cost evenly among members on ANY split bill */
   const handleSplitOpenBillEvenly = async (sp: PartySplitPurchase) => {
-    if (!user || sp.status !== 'open' || memberBalances.length === 0) return;
+    if (!user || memberBalances.length === 0) return;
     let existingList: SplitContribution[] = [];
     try {
       existingList = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
@@ -1452,10 +1605,12 @@ export const PartySplitPurchasePanel: React.FC<{
       })
       .filter((c) => c.amountCr > 0);
 
+    const nextList = [...lockedEntries, ...generated];
     setBusy(true);
     try {
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
-        contributions: [...lockedEntries, ...generated],
+        contributions: nextList,
+        status: nextBillStatus(sp.status, sp.totalCostCr, nextList),
       });
       setOpenPledgeDrafts((prev) => {
         const next = { ...prev };
@@ -1504,11 +1659,10 @@ export const PartySplitPurchasePanel: React.FC<{
         ? { ...c, applied: true }
         : c
     );
-    const allDone = updated.every((c) => c.applied);
     try {
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: updated,
-        status: sp.status === 'open' ? 'open' : allDone ? 'settled' : 'purchased',
+        status: nextBillStatus(sp.status, sp.totalCostCr, updated),
       });
       onNotify(
         `Paid your split share onto ${activeCharacter.name || 'active sheet'}'s Wealth Journal! Remember to save your character.`
@@ -1575,9 +1729,10 @@ export const PartySplitPurchasePanel: React.FC<{
         deliveryTarget: sp.deliveryTarget,
         recipientCharId: sp.recipientCharId,
         recipientCharName: sp.recipientCharName,
+        splitPurchaseId: sp.id,
       });
 
-      const allDone = list.every((c) => c.applied);
+      const allDone = list.length > 0 && list.every((c) => c.applied);
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: list,
         status: allDone ? 'settled' : 'purchased',
@@ -2108,6 +2263,12 @@ export const PartySplitPurchasePanel: React.FC<{
               user && (user.uid === sp.createdByUid || user.uid === partyMeta.ownerId)
             );
             const isOwnerOrCreator = canDelete;
+            const isEditingFunding = Boolean(editingBillIds[sp.id]);
+            const showFundingEditor = Boolean(user && (sp.status === 'open' || isEditingFunding));
+            const costDraftVal = billCostDrafts[sp.id] ?? String(sp.totalCostCr);
+            const costDirty =
+              billCostDrafts[sp.id] !== undefined &&
+              Math.max(0, Math.round(Number(costDraftVal) || 0)) !== sp.totalCostCr;
             const poolContrib = contribs.find((c) => c.charId === '__party_pool__');
             const poolDraftVal =
               openPledgeDrafts[sp.id]?.['__party_pool__'] ??
@@ -2148,7 +2309,7 @@ export const PartySplitPurchasePanel: React.FC<{
                   <div className="flex flex-wrap items-center gap-1">
                     {sp.status === 'open' && user && (
                       <>
-                        {isOwnerOrCreator && memberBalances.length > 0 && (
+                        {memberBalances.length > 0 && (
                           <button
                             type="button"
                             disabled={busy}
@@ -2172,6 +2333,30 @@ export const PartySplitPurchasePanel: React.FC<{
                           Complete Purchase {targetBadgeLabel(sp)}
                         </button>
                       </>
+                    )}
+                    {sp.status !== 'open' && user && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingBillIds((prev) => ({ ...prev, [sp.id]: !prev[sp.id] }))
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-semibold border cursor-pointer ${
+                          isEditingFunding
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                        }`}
+                        title="Switch who paid, refund shares, change funding pools, or adjust total cost without re-delivering the item"
+                      >
+                        {isEditingFunding ? (
+                          <>
+                            <X className="w-3 h-3" /> Done Editing
+                          </>
+                        ) : (
+                          <>
+                            <Edit3 className="w-3 h-3" /> Edit Funding
+                          </>
+                        )}
+                      </button>
                     )}
                     {hasMyPending && (
                       <button
@@ -2233,15 +2418,59 @@ export const PartySplitPurchasePanel: React.FC<{
                   </div>
                 </div>
 
-                {/* INTERACTIVE PER-MEMBER DEDICATION CONTROLS FOR OPEN BILLS */}
-                {sp.status === 'open' && user && (
-                  <div className="space-y-1.5 pt-1 border-t border-[var(--border-line)]">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                      Each Member Dedicates &amp; Pays Their Own Amount
+                {/* INTERACTIVE PER-MEMBER FUNDING EDITOR (OPEN BILLS OR POST-PAYMENT EDIT MODE) */}
+                {showFundingEditor && user && (
+                  <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-line)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                        {sp.status === 'open'
+                          ? 'Each Member Dedicates & Pays Their Own Amount'
+                          : 'Edit Funding — Switch Payers, Refund Shares, or Change Pools (Already Delivered)'}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1 text-[10px] font-mono-num text-[var(--ink-muted)]">
+                          <span>Total Cr:</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={costDraftVal}
+                            onChange={(e) =>
+                              setBillCostDrafts((prev) => ({ ...prev, [sp.id]: e.target.value }))
+                            }
+                            className="w-24 px-1.5 py-0.5 text-[11px] font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
+                          />
+                        </label>
+                        {costDirty && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSaveBillTotalCost(sp)}
+                            className="px-2 py-0.5 text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-40"
+                          >
+                            Save Cost
+                          </button>
+                        )}
+                        {sp.status !== 'open' && memberBalances.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSplitOpenBillEvenly(sp)}
+                            className="px-2 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
+                          >
+                            Split Remaining Evenly
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Party Credits Pool Pledge Row */}
-                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11px]">
+                    {/* Party Credits Pool Pledge / Payment Row */}
+                    <div
+                      className={`grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border px-2 py-1.5 text-[11px] ${
+                        poolContrib?.applied
+                          ? 'border-[var(--ok)]/50 bg-[var(--ok)]/5'
+                          : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
                       <div className="col-span-2 sm:col-span-4 min-w-0">
                         <div className="font-semibold flex items-center gap-1">
                           <Coins className="w-3 h-3 text-[var(--accent)] shrink-0" />
@@ -2251,61 +2480,106 @@ export const PartySplitPurchasePanel: React.FC<{
                           Avail: {partyMeta.partyCreditsCr.toLocaleString()} Cr
                         </div>
                       </div>
-                      <div className="col-span-1 sm:col-span-4 flex items-center gap-1">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={poolDraftVal}
-                          onChange={(e) =>
-                            setOpenPledgeDrafts((prev) => ({
-                              ...prev,
-                              [sp.id]: { ...(prev[sp.id] || {}), __party_pool__: e.target.value },
-                            }))
-                          }
-                          placeholder="0 Cr"
-                          className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
-                        />
-                      </div>
-                      <div className="col-span-1 sm:col-span-4 flex flex-wrap justify-end gap-1">
-                        {billRemaining > 0 && partyMeta.partyCreditsCr > 0 && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              const cur = poolContrib?.amountCr || 0;
-                              const addable = Math.min(
-                                billRemaining,
-                                Math.max(0, partyMeta.partyCreditsCr - cur)
-                              );
-                              void handleSaveMemberPledgeOnOpenBill(
-                                sp,
-                                '__party_pool__',
-                                cur + addable,
-                                'party_credits',
-                                false
-                              );
-                            }}
-                            className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
-                          >
-                            +Rem
-                          </button>
+                      <div className="col-span-1 sm:col-span-3 flex items-center gap-1">
+                        {poolContrib?.applied ? (
+                          <span className="font-mono-num font-bold text-xs text-[var(--ok)]">
+                            {poolContrib.amountCr.toLocaleString()} Cr
+                          </span>
+                        ) : (
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={poolDraftVal}
+                            onChange={(e) =>
+                              setOpenPledgeDrafts((prev) => ({
+                                ...prev,
+                                [sp.id]: { ...(prev[sp.id] || {}), __party_pool__: e.target.value },
+                              }))
+                            }
+                            placeholder="0 Cr"
+                            className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                          />
                         )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void handleSaveMemberPledgeOnOpenBill(
-                              sp,
-                              '__party_pool__',
-                              Number(poolDraftVal) || 0,
-                              'party_credits',
-                              false
-                            )
-                          }
-                          className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
-                        >
-                          Set Pool
-                        </button>
+                      </div>
+                      <div className="col-span-1 sm:col-span-5 flex flex-wrap justify-end items-center gap-1">
+                        {poolContrib?.applied ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-[var(--ok)]">
+                              <Check className="w-3 h-3" /> Paid from Pool
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRefundPoolOnBill(sp, poolContrib)}
+                              title="Refund this amount back to the Party Credits Pool"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--warn)] text-[var(--ink-muted)] cursor-pointer disabled:opacity-40"
+                            >
+                              <Undo2 className="w-2.5 h-2.5" /> Refund to Pool
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {billRemaining > 0 && partyMeta.partyCreditsCr > 0 && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  const cur = poolContrib?.amountCr || 0;
+                                  const addable = Math.min(
+                                    billRemaining,
+                                    Math.max(0, partyMeta.partyCreditsCr - cur)
+                                  );
+                                  setOpenPledgeDrafts((prev) => ({
+                                    ...prev,
+                                    [sp.id]: {
+                                      ...(prev[sp.id] || {}),
+                                      __party_pool__: String(cur + addable),
+                                    },
+                                  }));
+                                }}
+                                className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                              >
+                                +Rem
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleSaveMemberPledgeOnOpenBill(
+                                  sp,
+                                  '__party_pool__',
+                                  Number(poolDraftVal) || 0,
+                                  'party_credits',
+                                  false
+                                )
+                              }
+                              className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                            >
+                              Set Pool
+                            </button>
+                            {sp.status !== 'open' && (Number(poolDraftVal) || 0) > 0 && (
+                              <button
+                                type="button"
+                                disabled={
+                                  busy || partyMeta.partyCreditsCr < Math.round(Number(poolDraftVal) || 0)
+                                }
+                                onClick={() =>
+                                  void handleSaveMemberPledgeOnOpenBill(
+                                    sp,
+                                    '__party_pool__',
+                                    Number(poolDraftVal) || 0,
+                                    'party_credits',
+                                    true
+                                  )
+                                }
+                                className="px-2 py-1 text-[10px] font-semibold bg-[var(--ok)] text-white cursor-pointer disabled:opacity-40"
+                              >
+                                Pay from Pool
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -2314,7 +2588,7 @@ export const PartySplitPurchasePanel: React.FC<{
                       const existingEntries = contribs.filter((c) => c.charId === m.snap.id);
                       const existingTotal = existingEntries.reduce((s, c) => s + c.amountCr, 0);
                       const isMine = m.snap.ownerId === user.uid;
-                      const canEditRow = isMine || isOwnerOrCreator;
+                      const canEditRow = Boolean(user) && (isMine || isOwnerOrCreator || sp.status !== 'open');
                       const isLockedPaid =
                         existingEntries.length > 0 && existingEntries.every((c) => c.applied);
                       const src: SplitFundingSource | 'multi' =
@@ -2475,15 +2749,25 @@ export const PartySplitPurchasePanel: React.FC<{
                                     <Check className="w-3 h-3" /> Paid{' '}
                                     {existingTotal.toLocaleString()} Cr
                                   </span>
-                                  {isMine && (
+                                  {isMine ? (
                                     <button
                                       type="button"
                                       disabled={busy}
                                       onClick={() => void handleRefundMyOpenShare(sp, existingEntries)}
                                       className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--warn)] text-[var(--ink-muted)] cursor-pointer"
-                                      title="Refund onto your sheet to change your amount"
+                                      title="Refund onto your sheet to switch pool or amount"
                                     >
-                                      <Undo2 className="w-2.5 h-2.5" /> Refund
+                                      <Undo2 className="w-2.5 h-2.5" /> Refund / Edit
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleReassignMemberOnBill(sp, existingEntries)}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--warn)] text-[var(--ink-muted)] cursor-pointer"
+                                      title="Clear this player's share so someone else can pay for it"
+                                    >
+                                      <Undo2 className="w-2.5 h-2.5" /> Reassign
                                     </button>
                                   )}
                                 </>
@@ -2524,7 +2808,7 @@ export const PartySplitPurchasePanel: React.FC<{
                                     }
                                     className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
                                   >
-                                    Dedicate
+                                    {sp.status === 'open' ? 'Dedicate' : 'Set'}
                                   </button>
                                   {isMine && numericDraft > 0 && (
                                     <button
