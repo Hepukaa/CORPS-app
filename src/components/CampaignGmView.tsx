@@ -27,6 +27,7 @@ import {
   CharAttrKey,
   CharEquipmentItem,
   CharJournalEntry,
+  CharLoanEntry,
   CharPowerEntry,
   CorpsCharacter,
 } from '../engine/characterMath';
@@ -57,6 +58,7 @@ import {
   deletePartyActivityLog,
   makeSafeId,
   updatePartyActivityLog,
+  updatePartyMeta,
 } from '../lib/storage';
 import type { CulturalLimitPack, DutyPackage } from '../data/campaignRules';
 import { PartyAndSharesPanel } from './PartyAndSharesPanel';
@@ -129,6 +131,7 @@ interface CampaignGmViewProps {
   }) => Promise<void>;
   onRemoveSubscription: (subId: string) => Promise<void>;
   onPartyCreated: (party: PartyCollection) => void;
+  onPartyUpdated?: (party: PartyCollection) => void;
   onPartyDeleted: (partyCode: string) => void;
   onToggleCampaignActive: (nextActive: boolean) => Promise<void>;
   onClaimItemToActiveCharacter: (item: CharEquipmentItem) => void;
@@ -142,6 +145,7 @@ interface CampaignGmViewProps {
     itemId: string
   ) => void;
   onApplyJournalEntry: (entry: CharJournalEntry) => void;
+  onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
   onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
@@ -253,6 +257,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   onSaveSubscription,
   onRemoveSubscription,
   onPartyCreated,
+  onPartyUpdated,
   onPartyDeleted,
   onToggleCampaignActive,
   onClaimItemToActiveCharacter,
@@ -263,6 +268,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   onDepositItemFromActiveCharacter,
   onDepositItemFromActiveSpaceTime,
   onApplyJournalEntry,
+  onAddLoanToActiveCharacter,
   onApplySpaceTimeWalletTx,
   onCopyBorrowedItemsPermanently,
   onOpenDmWithUser,
@@ -556,113 +562,238 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
   };
 
   const isCampaignLive = Boolean(activePartyMeta?.campaignActive);
+  const isPartyOwner = Boolean(user?.uid && activePartyMeta?.ownerId === user.uid);
+  const [renamingParty, setRenamingParty] = useState(false);
+  const [renamePartyName, setRenamePartyName] = useState('');
+  const [renameCampaignName, setRenameCampaignName] = useState('');
+  const [savingRename, setSavingRename] = useState(false);
+
+  useEffect(() => {
+    setRenamingParty(false);
+  }, [activePartyMeta?.id]);
+
+  const openRenameEditor = () => {
+    if (!activePartyMeta || !isPartyOwner) return;
+    setRenamePartyName(activePartyMeta.name || '');
+    setRenameCampaignName(activePartyMeta.campaignName || '');
+    setRenamingParty(true);
+  };
+
+  const handleSavePartyRename = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!user || !activePartyMeta || !isPartyOwner) return;
+    const cleanParty = renamePartyName.trim();
+    if (!cleanParty) {
+      onNotify('Party name cannot be empty.');
+      return;
+    }
+    setSavingRename(true);
+    try {
+      const updated = await updatePartyMeta(user.uid, activePartyMeta, {
+        name: cleanParty,
+        campaignName: renameCampaignName.trim(),
+      });
+      onPartyUpdated?.(updated);
+      setRenamingParty(false);
+      onNotify(
+        updated.campaignName
+          ? `Updated Party "${updated.name}" · Campaign "${updated.campaignName}".`
+          : `Updated Party name to "${updated.name}".`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to rename Party / Campaign.');
+    } finally {
+      setSavingRename(false);
+    }
+  };
 
   return (
     <div className={compactSidebar ? 'space-y-2.5 text-xs min-w-0' : 'space-y-3 min-w-0'}>
       {/* Top Campaign / GM Bar with Sub-Tabs + Live Campaign Start/End Control */}
       <div
-        className={`border border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 ${
+        className={`border border-[var(--border-strong)] bg-[var(--bg-surface)] space-y-2 ${
           compactSidebar ? 'p-2' : 'px-3 py-2'
         }`}
       >
-        <div className="flex flex-wrap items-stretch border border-[var(--border-line)]">
-          {(
-            [
-              ['party', compactSidebar ? 'Party' : 'Party & Live Shares', Users],
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-stretch border border-[var(--border-line)]">
+            {(
               [
-                'combat',
-                partyCombatState?.active
-                  ? `Combat (S${partyCombatState.round})`
-                  : 'Combat',
-                Swords,
-              ],
-              [
-                'npcs',
-                compactSidebar
-                  ? `NPCs (${npcEncounters.length})`
-                  : `NPCs & Encounters (${npcEncounters.length})`,
-                Skull,
-              ],
-              [
-                'handouts',
-                compactSidebar
-                  ? `Notes (${partyHandouts.length})`
-                  : `Handouts (${partyHandouts.length})`,
-                FileText,
-              ],
-              ['skill_trees', compactSidebar ? `Skills (${allTreeCards.length})` : `Custom Skill Trees (${allTreeCards.length})`, BookOpen],
-              [
-                'rules',
-                compactSidebar
-                  ? `Limits & Duty (${partyCulturalLimits.length + partyDutyPackages.length})`
-                  : `Cultural Limits & Duty (${partyCulturalLimits.length + partyDutyPackages.length})`,
-                ShieldAlert,
-              ],
-              ['activity_log', `Activity Log (${partyActivityLogs.length})`, ScrollText],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSubTab(id)}
-              className={`inline-flex items-center gap-1.5 ${
-                compactSidebar ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 min-h-[34px] text-xs'
-              } font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer transition-colors ${
-                subTab === id
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                  : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{label}</span>
-            </button>
-          ))}
+                ['party', compactSidebar ? 'Party' : 'Party & Live Shares', Users],
+                [
+                  'combat',
+                  partyCombatState?.active
+                    ? `Combat (S${partyCombatState.round})`
+                    : 'Combat',
+                  Swords,
+                ],
+                [
+                  'npcs',
+                  compactSidebar
+                    ? `NPCs (${npcEncounters.length})`
+                    : `NPCs & Encounters (${npcEncounters.length})`,
+                  Skull,
+                ],
+                [
+                  'handouts',
+                  compactSidebar
+                    ? `Notes (${partyHandouts.length})`
+                    : `Handouts (${partyHandouts.length})`,
+                  FileText,
+                ],
+                ['skill_trees', compactSidebar ? `Skills (${allTreeCards.length})` : `Custom Skill Trees (${allTreeCards.length})`, BookOpen],
+                [
+                  'rules',
+                  compactSidebar
+                    ? `Limits & Duty (${partyCulturalLimits.length + partyDutyPackages.length})`
+                    : `Cultural Limits & Duty (${partyCulturalLimits.length + partyDutyPackages.length})`,
+                  ShieldAlert,
+                ],
+                ['activity_log', `Activity Log (${partyActivityLogs.length})`, ScrollText],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSubTab(id)}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  compactSidebar ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 min-h-[34px] text-xs'
+                } font-medium border-r last:border-r-0 border-[var(--border-line)] cursor-pointer transition-colors ${
+                  subTab === id
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                    : 'bg-[var(--bg-well)] text-[var(--ink-main)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Campaign Name, Party Identity, GM Rename & Live Session Toggle */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {activePartyMeta ? (
+              <>
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 border text-[11px] font-mono-num ${
+                    isCampaignLive
+                      ? 'border-emerald-600/60 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 font-bold'
+                      : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
+                  }`}
+                  title={
+                    isCampaignLive
+                      ? 'Campaign session is live — Dice rolls & player actions are being recorded to the Campaign Activity Log.'
+                      : 'Start Campaign Session to enable the floating Campaign Activity & Dice Log for all party members.'
+                  }
+                >
+                  <Radio className={`w-3.5 h-3.5 shrink-0 ${isCampaignLive ? 'animate-pulse' : ''}`} />
+                  {activePartyMeta.campaignName?.trim() && (
+                    <>
+                      <span className="font-sans font-semibold text-[var(--ink-main)]">
+                        {activePartyMeta.campaignName}
+                      </span>
+                      <span className="opacity-50">/</span>
+                    </>
+                  )}
+                  <span className="font-sans font-medium text-[var(--ink-main)]">
+                    {activePartyMeta.name}
+                  </span>
+                  <span className="opacity-70">({activePartyMeta.id})</span>
+                  <span>· {isCampaignLive ? 'LIVE SESSION' : 'Standby'}</span>
+                </div>
+                {isPartyOwner && (
+                  <button
+                    type="button"
+                    onClick={() => (renamingParty ? setRenamingParty(false) : openRenameEditor())}
+                    title="Rename Party Name and Campaign Name (Party creator / GM only)"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-[11px] font-medium border whitespace-nowrap cursor-pointer ${
+                      renamingParty
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>Rename</span>
+                  </button>
+                )}
+                {user && (
+                  <button
+                    type="button"
+                    disabled={togglingCampaign}
+                    onClick={() => void handleToggleSession()}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-bold border whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                      isCampaignLive
+                        ? 'border-[var(--danger)] bg-[var(--danger)] text-white hover:opacity-90'
+                        : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {isCampaignLive ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    <span>{isCampaignLive ? 'End Session' : 'Campaign Start'}</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="text-[11px] text-[var(--ink-muted)]">
+                Create or join a Party below to unlock Campaign Start &amp; shared Skill Trees.
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Campaign Start / End Session Live Tracker Toggle */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {activePartyMeta ? (
-            <>
-              <div
-                className={`inline-flex items-center gap-1.5 px-2 py-1 border text-[11px] font-mono-num ${
-                  isCampaignLive
-                    ? 'border-emerald-600/60 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 font-bold'
-                    : 'border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-muted)]'
-                }`}
-                title={
-                  isCampaignLive
-                    ? 'Campaign session is live — Dice rolls & player actions are being recorded to the Campaign Activity Log.'
-                    : 'Start Campaign Session to enable the floating Campaign Activity & Dice Log for all party members.'
-                }
+        {/* Inline GM Rename Form for Party Name & Campaign Name */}
+        {renamingParty && activePartyMeta && isPartyOwner && (
+          <form
+            onSubmit={(e) => void handleSavePartyRename(e)}
+            className="pt-2 border-t border-[var(--border-line)] flex flex-wrap items-end gap-2"
+          >
+            <label className="flex-1 min-w-[180px] space-y-0.5">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Party Name
+              </span>
+              <input
+                type="text"
+                value={renamePartyName}
+                onChange={(e) => setRenamePartyName(e.target.value)}
+                maxLength={100}
+                required
+                placeholder="Party Name (e.g. Strike Team Omega)"
+                className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+              />
+            </label>
+            <label className="flex-1 min-w-[180px] space-y-0.5">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Campaign Name (optional)
+              </span>
+              <input
+                type="text"
+                value={renameCampaignName}
+                onChange={(e) => setRenameCampaignName(e.target.value)}
+                maxLength={100}
+                placeholder="Campaign Title (e.g. Operation Glass Horizon)"
+                className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
+              />
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="submit"
+                disabled={savingRename}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
-                <Radio className={`w-3.5 h-3.5 ${isCampaignLive ? 'animate-pulse' : ''}`} />
-                <span>
-                  {activePartyMeta.name} ({activePartyMeta.id})
-                </span>
-                <span>· {isCampaignLive ? 'LIVE SESSION' : 'Standby'}</span>
-              </div>
-              {user && (
-                <button
-                  type="button"
-                  disabled={togglingCampaign}
-                  onClick={() => void handleToggleSession()}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-bold border cursor-pointer disabled:opacity-50 ${
-                    isCampaignLive
-                      ? 'border-[var(--danger)] bg-[var(--danger)] text-white hover:opacity-90'
-                      : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
-                  }`}
-                >
-                  {isCampaignLive ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  <span>{isCampaignLive ? 'End Session' : 'Campaign Start'}</span>
-                </button>
-              )}
-            </>
-          ) : (
-            <span className="text-[11px] text-[var(--ink-muted)]">
-              Create or join a Party below to unlock Campaign Start &amp; shared Skill Trees.
-            </span>
-          )}
-        </div>
+                <Check className="w-3.5 h-3.5" />
+                <span>{savingRename ? 'Saving…' : 'Save Names'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingRename}
+                onClick={() => setRenamingParty(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] whitespace-nowrap cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* SUB-TAB 1: PARTY & LIVE SHARES */}
@@ -701,6 +832,7 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
             onSaveSubscription={onSaveSubscription}
             onRemoveSubscription={onRemoveSubscription}
             onPartyCreated={onPartyCreated}
+            onPartyUpdated={onPartyUpdated}
             onPartyDeleted={onPartyDeleted}
             onOpenShareCharacterModal={onOpenShareCharacterModal}
             onClaimItemToActiveCharacter={(item) => {
@@ -737,6 +869,13 @@ export const CampaignGmView: React.FC<CampaignGmViewProps> = ({
                 'purchase',
                 `${activeCharacter.name || 'Operative'} logged "${entry.title}"`,
                 entry.notes || undefined
+              );
+            }}
+            onAddLoanToActiveCharacter={(loan) => {
+              onAddLoanToActiveCharacter?.(loan);
+              onLogActivity?.(
+                'purchase',
+                `${activeCharacter.name || 'Operative'} financed ${loan.principalCr.toLocaleString()} Cr loan for "${loan.name}"`
               );
             }}
             onApplySpaceTimeWalletTx={(tx) => {

@@ -20,8 +20,10 @@ import {
 import {
   CharEquipmentItem,
   CharJournalEntry,
+  CharLoanEntry,
   CorpsCharacter,
   calcItemTotalMassKg,
+  calcLoanMonthlyPayment,
   savedBuildToEquipment,
 } from '../engine/characterMath';
 import {
@@ -101,6 +103,7 @@ export interface PartyStashGearHubProps {
     itemId: string
   ) => void;
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
   onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onLogActivity?: (kind: 'stash' | 'purchase' | 'carry', summary: string, detail?: string) => void;
   onNotify: (msg: string) => void;
@@ -157,6 +160,48 @@ function makeStWalletSplitTx(
   };
 }
 
+type SplitRowSourceChoice = SplitFundingSource | 'multi';
+
+function formatContributionPoolBreakdown(entries: SplitContribution[]): string {
+  const parts: string[] = [];
+  for (const e of entries) {
+    const label =
+      e.source === 'st_wallet'
+        ? 'Wallet'
+        : e.source === 'goods'
+          ? 'Goods'
+          : e.source === 'loan'
+            ? 'Loan'
+            : e.source === 'income'
+              ? 'Income'
+              : e.source === 'party_credits'
+                ? 'Pool'
+                : 'Bank';
+    parts.push(
+      entries.length > 1 ? `${label} ${e.amountCr.toLocaleString()}` : label
+    );
+  }
+  return parts.join(' + ');
+}
+
+function makeLoanEntryForSplit(
+  partyName: string,
+  purchaseName: string,
+  loanCr: number
+): CharLoanEntry {
+  return {
+    id: makeSafeId('loan'),
+    name: `Party Split: ${purchaseName}`,
+    lender: partyName || 'Party Split Financing',
+    loanType: 'goods',
+    principalCr: loanCr,
+    paidPrincipalCr: 0,
+    monthlyPaymentCr: calcLoanMonthlyPayment(loanCr),
+    deductFromIncome: true,
+    note: `Financed ${loanCr.toLocaleString()} Cr share in Party "${partyName}" (2.5%/mo standard CORPS terms).`,
+  };
+}
+
 /** Inline flexible split-cost editor & individual Pay My Share panel attached directly to a Party Stash item */
 const InlineStashSplitPanel: React.FC<{
   user: User | null;
@@ -172,6 +217,7 @@ const InlineStashSplitPanel: React.FC<{
     contributions: SplitContribution[]
   ) => Promise<void>;
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
   onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onLogActivity?: (kind: 'stash' | 'purchase' | 'carry', summary: string, detail?: string) => void;
   onClose: () => void;
@@ -186,6 +232,7 @@ const InlineStashSplitPanel: React.FC<{
   activeSpaceTimeRecordId,
   onCreateLinkedSplit,
   onApplyJournalEntry,
+  onAddLoanToActiveCharacter,
   onApplySpaceTimeWalletTx,
   onLogActivity,
   onClose,
@@ -200,7 +247,10 @@ const InlineStashSplitPanel: React.FC<{
   );
   const [totalCostInput, setTotalCostInput] = useState(String(defaultTotal));
   const [draftAmounts, setDraftAmounts] = useState<Record<string, string>>({});
-  const [draftSources, setDraftSources] = useState<Record<string, SplitFundingSource>>({});
+  const [draftSources, setDraftSources] = useState<Record<string, SplitRowSourceChoice>>({});
+  const [draftMulti, setDraftMulti] = useState<
+    Record<string, { goods: string; bank: string; loan: string }>
+  >({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const contributions = useMemo(
@@ -219,20 +269,104 @@ const InlineStashSplitPanel: React.FC<{
   const remainingToPledge = totalCostCr - pledgedCr;
   const remainingToPay = Math.max(0, totalCostCr - paidCr);
 
+  const getContribsFor = (key: string) => contributions.filter((c) => c.charId === key);
   const getContribFor = (key: string) => contributions.find((c) => c.charId === key) || null;
 
   const getDraftAmount = (key: string): string => {
     if (draftAmounts[key] !== undefined) return draftAmounts[key];
-    const ex = getContribFor(key);
-    return ex ? String(ex.amountCr) : '';
+    const list = getContribsFor(key);
+    if (list.length === 0) return '';
+    return String(list.reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0));
   };
 
-  const getDraftSource = (mem: UnifiedMemberBalance): SplitFundingSource => {
+  const getDraftSource = (mem: UnifiedMemberBalance): SplitRowSourceChoice => {
     const key = mem.snap.id;
     if (draftSources[key]) return draftSources[key];
-    const ex = getContribFor(key);
-    if (ex) return ex.source;
+    const list = getContribsFor(key);
+    if (list.length > 1) return 'multi';
+    if (list.length === 1) return list[0].source;
     return mem.system === 'spacetime' ? 'st_wallet' : 'bank';
+  };
+
+  const getDraftMulti = (key: string): { goods: string; bank: string; loan: string } => {
+    if (draftMulti[key]) return draftMulti[key];
+    const list = getContribsFor(key);
+    const goods = list.filter((c) => c.source === 'goods').reduce((s, c) => s + c.amountCr, 0);
+    const bank = list.filter((c) => c.source === 'bank').reduce((s, c) => s + c.amountCr, 0);
+    const loan = list.filter((c) => c.source === 'loan').reduce((s, c) => s + c.amountCr, 0);
+    return {
+      goods: goods > 0 ? String(goods) : '',
+      bank: bank > 0 ? String(bank) : '',
+      loan: loan > 0 ? String(loan) : '',
+    };
+  };
+
+  const applyPaidEntriesToActiveSheet = (
+    mem: UnifiedMemberBalance,
+    paidEntries: SplitContribution[]
+  ) => {
+    if (!user || paidEntries.length === 0) return;
+    const totalPaid = paidEntries.reduce((s, c) => s + c.amountCr, 0);
+    if (mem.system === 'spacetime') {
+      if (onApplySpaceTimeWalletTx) {
+        onApplySpaceTimeWalletTx(
+          makeStWalletSplitTx(partyMeta.name, stashItem.name, totalPaid, false)
+        );
+      } else {
+        onNotify(
+          `Marked ${totalPaid.toLocaleString()} Cr Paid for ${mem.snap.name} (open SpaceTime sheet to log wallet spend).`
+        );
+      }
+      return;
+    }
+
+    const bankTotal = paidEntries
+      .filter((c) => c.source === 'bank')
+      .reduce((s, c) => s + c.amountCr, 0);
+    const goodsTotal = paidEntries
+      .filter((c) => c.source === 'goods')
+      .reduce((s, c) => s + c.amountCr, 0);
+    const incomeTotal = paidEntries
+      .filter((c) => c.source === 'income')
+      .reduce((s, c) => s + c.amountCr, 0);
+    const loanTotal = paidEntries
+      .filter((c) => c.source === 'loan')
+      .reduce((s, c) => s + c.amountCr, 0);
+
+    if (activeCharRecordId && activeCharRecordId !== mem.snap.id) {
+      onNotify(
+        `Paid ${totalPaid.toLocaleString()} Cr for ${mem.snap.name}. Switch to ${mem.snap.name}'s sheet if you want entries applied there.`
+      );
+    }
+
+    if (bankTotal + goodsTotal + incomeTotal > 0 && onApplyJournalEntry) {
+      const parts: string[] = [];
+      if (goodsTotal > 0) parts.push(`${goodsTotal.toLocaleString()} Cr Goods`);
+      if (bankTotal > 0) parts.push(`${bankTotal.toLocaleString()} Cr Bank`);
+      if (incomeTotal > 0) parts.push(`${incomeTotal.toLocaleString()} Cr Income`);
+      onApplyJournalEntry({
+        id: makeSafeId('jrn'),
+        date: new Date().toISOString().slice(0, 10),
+        title: `Shared Gear: ${stashItem.name}`,
+        notes: `Paid ${parts.join(' + ')} in Party "${partyMeta.name}".`,
+        apDelta: 0,
+        spDelta: 0,
+        aspDelta: 0,
+        bankDelta: -bankTotal,
+        goodsDelta: -goodsTotal,
+        incomeDelta: -incomeTotal,
+      });
+    }
+
+    if (loanTotal > 0) {
+      if (onAddLoanToActiveCharacter) {
+        onAddLoanToActiveCharacter(makeLoanEntryForSplit(partyMeta.name, stashItem.name, loanTotal));
+      } else {
+        onNotify(
+          `Financed ${loanTotal.toLocaleString()} Cr via Loan — add a ${loanTotal.toLocaleString()} Cr loan on your Loans panel if not auto-logged.`
+        );
+      }
+    }
   };
 
   const handleAutoSplitEqual = async () => {
@@ -249,21 +383,25 @@ const InlineStashSplitPanel: React.FC<{
     const base = Math.floor(total / count);
     let remainder = total - base * count;
 
-    const nextContribs: SplitContribution[] = memberBalances.map((mem) => {
-      const existing = getContribFor(mem.snap.id);
+    const nextContribs: SplitContribution[] = [];
+    for (const mem of memberBalances) {
+      const existingList = getContribsFor(mem.snap.id);
       const amt = base + (remainder > 0 ? 1 : 0);
       if (remainder > 0) remainder -= 1;
       // Preserve already-paid entries if they already exist
-      if (existing?.applied) return existing;
-      return {
+      if (existingList.length > 0 && existingList.every((e) => e.applied)) {
+        nextContribs.push(...existingList);
+        continue;
+      }
+      nextContribs.push({
         uid: mem.snap.ownerId,
         charId: mem.snap.id,
         charName: mem.snap.name,
-        source: existing?.source || (mem.system === 'spacetime' ? 'st_wallet' : 'bank'),
+        source: existingList[0]?.source || (mem.system === 'spacetime' ? 'st_wallet' : 'bank'),
         amountCr: amt,
         applied: false,
-      };
-    });
+      });
+    }
 
     setBusyKey('split_equal');
     try {
@@ -276,6 +414,7 @@ const InlineStashSplitPanel: React.FC<{
         });
       }
       setDraftAmounts({});
+      setDraftMulti({});
       onNotify(`Split ${total.toLocaleString()} Cr equally across ${count} party members.`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update split shares.');
@@ -296,8 +435,8 @@ const InlineStashSplitPanel: React.FC<{
       return;
     }
     const cleanAmt = Math.max(0, Math.round(amountCr || 0));
-    const existing = getContribFor(targetKey);
-    if (existing?.applied && !payNow) {
+    const existingList = getContribsFor(targetKey);
+    if (existingList.some((e) => e.applied) && !payNow) {
       onNotify('This share is already Paid. Click Refund / Edit first to change it.');
       return;
     }
@@ -363,27 +502,10 @@ const InlineStashSplitPanel: React.FC<{
       }
 
       if (createdEntry && createdEntry.applied && mem && createdEntry.uid === user.uid) {
-        if (mem.system === 'spacetime') {
-          if (onApplySpaceTimeWalletTx) {
-            onApplySpaceTimeWalletTx(
-              makeStWalletSplitTx(partyMeta.name, stashItem.name, createdEntry.amountCr, false)
-            );
-          } else {
-            onNotify(
-              `Marked ${createdEntry.amountCr.toLocaleString()} Cr Paid for ${mem.snap.name} (open SpaceTime sheet to log wallet spend).`
-            );
-          }
-        } else if (onApplyJournalEntry) {
-          if (activeCharRecordId && activeCharRecordId !== mem.snap.id) {
-            onNotify(
-              `Paid ${createdEntry.amountCr.toLocaleString()} Cr for ${mem.snap.name}. Switch to ${mem.snap.name}'s sheet if you want the Wealth Journal entry on that sheet.`
-            );
-          }
-          onApplyJournalEntry(makeDeductionJournalEntry(partyMeta.name, stashItem.name, createdEntry, false));
-        }
+        applyPaidEntriesToActiveSheet(mem, [createdEntry]);
         onLogActivity?.(
           'purchase',
-          `${mem.snap.name} paid ${createdEntry.amountCr.toLocaleString()} Cr share for "${stashItem.name}"`
+          `${mem.snap.name} paid ${createdEntry.amountCr.toLocaleString()} Cr (${formatContributionPoolBreakdown([createdEntry])}) share for "${stashItem.name}"`
         );
       } else if (payNow && targetKey === '__party_pool__' && cleanAmt > 0) {
         onLogActivity?.(
@@ -409,15 +531,121 @@ const InlineStashSplitPanel: React.FC<{
     }
   };
 
+  const handleSaveRowMultiShare = async (
+    mem: UnifiedMemberBalance,
+    goodsCr: number,
+    bankCr: number,
+    loanCr: number,
+    payNow: boolean
+  ) => {
+    if (!user) {
+      onNotify('Sign in with Google first.');
+      return;
+    }
+    const key = mem.snap.id;
+    const g = Math.max(0, Math.round(goodsCr || 0));
+    const b = Math.max(0, Math.round(bankCr || 0));
+    const l = Math.max(0, Math.round(loanCr || 0));
+    const sum = g + b + l;
+
+    const existingList = getContribsFor(key);
+    if (existingList.some((e) => e.applied) && !payNow) {
+      onNotify('This share is already Paid. Click Refund / Edit first to change it.');
+      return;
+    }
+
+    const canPaySelf = payNow && mem.snap.ownerId === user.uid;
+    const created: SplitContribution[] = [];
+    if (g > 0) {
+      created.push({
+        uid: mem.snap.ownerId,
+        charId: mem.snap.id,
+        charName: mem.snap.name,
+        source: 'goods',
+        amountCr: g,
+        applied: canPaySelf,
+      });
+    }
+    if (b > 0) {
+      created.push({
+        uid: mem.snap.ownerId,
+        charId: mem.snap.id,
+        charName: mem.snap.name,
+        source: 'bank',
+        amountCr: b,
+        applied: canPaySelf,
+      });
+    }
+    if (l > 0) {
+      created.push({
+        uid: mem.snap.ownerId,
+        charId: mem.snap.id,
+        charName: mem.snap.name,
+        source: 'loan',
+        amountCr: l,
+        applied: canPaySelf,
+      });
+    }
+
+    const nextList = [...contributions.filter((c) => c.charId !== key), ...created];
+    setBusyKey(key);
+    try {
+      const nextPaidSum = nextList
+        .filter((c) => c.applied)
+        .reduce((s, c) => s + Math.max(0, Math.round(c.amountCr || 0)), 0);
+      const nextStatus: 'open' | 'purchased' | 'settled' =
+        totalCostCr > 0 && nextPaidSum >= totalCostCr && nextList.length > 0 && nextList.every((c) => c.applied)
+          ? 'settled'
+          : linkedSplit?.status === 'purchased'
+            ? 'purchased'
+            : 'open';
+
+      if (!linkedSplit) {
+        await onCreateLinkedSplit(stashItem, Math.max(totalCostCr, sum), nextList);
+      } else {
+        await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
+          contributions: nextList,
+          status: nextStatus,
+        });
+      }
+
+      if (canPaySelf && created.length > 0) {
+        applyPaidEntriesToActiveSheet(mem, created);
+        onLogActivity?.(
+          'purchase',
+          `${mem.snap.name} paid ${sum.toLocaleString()} Cr (${formatContributionPoolBreakdown(created)}) for "${stashItem.name}"`
+        );
+      } else if (sum === 0) {
+        onNotify(`Cleared share on "${stashItem.name}".`);
+      } else {
+        onNotify(
+          `Updated multi-pool share (${sum.toLocaleString()} Cr: ${formatContributionPoolBreakdown(created)}) on "${stashItem.name}".`
+        );
+      }
+
+      setDraftMulti((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to save multi-pool split share.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleRefundRow = async (
-    entry: SplitContribution,
+    entries: SplitContribution[],
     mem: UnifiedMemberBalance | null
   ) => {
-    if (!user || !linkedSplit) return;
-    if (entry.charId === '__party_pool__') {
+    if (!user || !linkedSplit || entries.length === 0) return;
+    const targetCharId = entries[0].charId;
+    if (targetCharId === '__party_pool__') {
+      const totalRefund = entries.reduce((s, e) => s + e.amountCr, 0);
       setBusyKey('__party_pool__');
       try {
-        await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr + entry.amountCr);
+        await updatePartyCredits(partyMeta.id, partyMeta.partyCreditsCr + totalRefund);
         const nextList = contributions.map((c) =>
           c.charId === '__party_pool__' ? { ...c, applied: false } : c
         );
@@ -425,7 +653,7 @@ const InlineStashSplitPanel: React.FC<{
           contributions: nextList,
           status: 'open',
         });
-        onNotify(`Refunded ${entry.amountCr.toLocaleString()} Cr to Party Credits Pool.`);
+        onNotify(`Refunded ${totalRefund.toLocaleString()} Cr to Party Credits Pool.`);
       } catch (err) {
         onNotify(err instanceof Error ? err.message : 'Refund failed.');
       } finally {
@@ -434,26 +662,52 @@ const InlineStashSplitPanel: React.FC<{
       return;
     }
 
-    if (entry.uid !== user.uid) return;
-    setBusyKey(entry.charId);
+    if (entries[0].uid !== user.uid) return;
+    setBusyKey(targetCharId);
     try {
       const nextList = contributions.map((c) =>
-        c.charId === entry.charId ? { ...c, applied: false } : c
+        c.charId === targetCharId ? { ...c, applied: false } : c
       );
       await updatePartySplitPurchase(partyMeta.id, linkedSplit.id, {
         contributions: nextList,
         status: 'open',
       });
+      const totalRefund = entries.reduce((s, e) => s + e.amountCr, 0);
       if (mem?.system === 'spacetime') {
         onApplySpaceTimeWalletTx?.(
-          makeStWalletSplitTx(partyMeta.name, stashItem.name, entry.amountCr, true)
+          makeStWalletSplitTx(partyMeta.name, stashItem.name, totalRefund, true)
         );
       } else {
-        onApplyJournalEntry?.(
-          makeDeductionJournalEntry(partyMeta.name, stashItem.name, entry, true)
-        );
+        const bankRef = entries.filter((e) => e.source === 'bank').reduce((s, e) => s + e.amountCr, 0);
+        const goodsRef = entries.filter((e) => e.source === 'goods').reduce((s, e) => s + e.amountCr, 0);
+        const incomeRef = entries.filter((e) => e.source === 'income').reduce((s, e) => s + e.amountCr, 0);
+        const loanRef = entries.filter((e) => e.source === 'loan').reduce((s, e) => s + e.amountCr, 0);
+        if (bankRef + goodsRef + incomeRef > 0) {
+          const parts: string[] = [];
+          if (goodsRef > 0) parts.push(`${goodsRef.toLocaleString()} Cr Goods`);
+          if (bankRef > 0) parts.push(`${bankRef.toLocaleString()} Cr Bank`);
+          if (incomeRef > 0) parts.push(`${incomeRef.toLocaleString()} Cr Income`);
+          onApplyJournalEntry?.({
+            id: makeSafeId('jrn'),
+            date: new Date().toISOString().slice(0, 10),
+            title: `Split Refund: ${stashItem.name}`,
+            notes: `Refunded ${parts.join(' + ')} in Party "${partyMeta.name}".`,
+            apDelta: 0,
+            spDelta: 0,
+            aspDelta: 0,
+            bankDelta: bankRef,
+            goodsDelta: goodsRef,
+            incomeDelta: incomeRef,
+          });
+        }
+        if (loanRef > 0) {
+          onNotify(
+            `Unlocked share for "${stashItem.name}". Remove the ${loanRef.toLocaleString()} Cr loan entry on your Loans panel if you are cancelling the financed portion.`
+          );
+          return;
+        }
       }
-      onNotify(`Refunded ${entry.amountCr.toLocaleString()} Cr share for "${stashItem.name}".`);
+      onNotify(`Refunded ${totalRefund.toLocaleString()} Cr share for "${stashItem.name}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not refund share.');
     } finally {
@@ -581,7 +835,7 @@ const InlineStashSplitPanel: React.FC<{
                   <button
                     type="button"
                     disabled={busyKey === '__party_pool__'}
-                    onClick={() => void handleRefundRow(poolEntry, null)}
+                    onClick={() => void handleRefundRow([poolEntry], null)}
                     className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap"
                   >
                     Refund
@@ -632,119 +886,261 @@ const InlineStashSplitPanel: React.FC<{
         ) : (
           memberBalances.map((mem) => {
             const key = mem.snap.id;
-            const entry = getContribFor(key);
+            const memberEntries = getContribsFor(key);
+            const memberPledgedTotal = memberEntries.reduce(
+              (s, c) => s + Math.max(0, Math.round(c.amountCr || 0)),
+              0
+            );
             const isOwn = Boolean(user && mem.snap.ownerId === user.uid);
             const isActiveChar =
               (mem.system === 'corps' && activeCharRecordId === key) ||
               (mem.system === 'spacetime' && activeSpaceTimeRecordId === key);
             const draftVal = getDraftAmount(key);
             const src = getDraftSource(mem);
+            const isMulti = mem.system === 'corps' && src === 'multi';
+            const multiDraft = getDraftMulti(key);
+            const multiGoods = Math.max(0, Math.round(Number(multiDraft.goods) || 0));
+            const multiBank = Math.max(0, Math.round(Number(multiDraft.bank) || 0));
+            const multiLoan = Math.max(0, Math.round(Number(multiDraft.loan) || 0));
+            const multiTotal = multiGoods + multiBank + multiLoan;
             const numVal = Math.max(0, Math.round(Number(draftVal) || 0));
-            const isPaid = Boolean(entry?.applied);
+            const isPaid = memberEntries.length > 0 && memberEntries.every((e) => e.applied);
 
             return (
-              <div
-                key={key}
-                className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <span className="font-semibold text-[var(--ink-main)] truncate">
-                      {mem.snap.name}
-                    </span>
-                    <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
-                      · {mem.snap.ownerName}
-                    </span>
-                    <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
-                      · {mem.system === 'spacetime' ? 'SpaceTime' : 'CORPS'}
-                    </span>
-                    {isActiveChar && (
-                      <span className="text-[10.5px] text-[var(--accent)] font-medium whitespace-nowrap">
-                        · Active Sheet
+              <div key={key} className="px-2.5 py-2 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="font-semibold text-[var(--ink-main)] truncate">
+                        {mem.snap.name}
                       </span>
-                    )}
+                      <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
+                        · {mem.snap.ownerName}
+                      </span>
+                      <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
+                        · {mem.system === 'spacetime' ? 'SpaceTime' : 'CORPS'}
+                      </span>
+                      {isActiveChar && (
+                        <span className="text-[10.5px] text-[var(--accent)] font-medium whitespace-nowrap">
+                          · Active Sheet
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
+                      {mem.system === 'spacetime' ? (
+                        <>Wallet: {mem.stWallet.toLocaleString()} Cr</>
+                      ) : (
+                        <>
+                          Bank {mem.bank.toLocaleString()} Cr · Goods {mem.goods.toLocaleString()} Cr ·
+                          Inc {mem.income.toLocaleString()} Cr/mo
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[10.5px] font-mono-num text-[var(--ink-muted)]">
-                    {mem.system === 'spacetime' ? (
-                      <>Wallet: {mem.stWallet.toLocaleString()} Cr</>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {isPaid ? (
+                      <>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-mono-num font-semibold text-[var(--ok)] whitespace-nowrap">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>
+                            Paid {memberPledgedTotal.toLocaleString()} Cr (
+                            {formatContributionPoolBreakdown(memberEntries)})
+                          </span>
+                        </span>
+                        {isOwn && linkedSplit?.status !== 'settled' && (
+                          <button
+                            type="button"
+                            disabled={busyKey === key}
+                            onClick={() => void handleRefundRow(memberEntries, mem)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Refund / Edit</span>
+                          </button>
+                        )}
+                      </>
                     ) : (
                       <>
-                        Bank {mem.bank.toLocaleString()} Cr · Goods {mem.goods.toLocaleString()} Cr ·
-                        Inc {mem.income.toLocaleString()} Cr/mo
+                        {mem.system === 'corps' ? (
+                          <select
+                            value={src}
+                            disabled={!user || linkedSplit?.status === 'settled'}
+                            onChange={(e) => {
+                              const nextSrc = e.target.value as SplitRowSourceChoice;
+                              setDraftSources((prev) => ({ ...prev, [key]: nextSrc }));
+                              if (nextSrc === 'multi' && !draftMulti[key]) {
+                                const currentAmt = numVal || memberPledgedTotal;
+                                setDraftMulti((prev) => ({
+                                  ...prev,
+                                  [key]: {
+                                    goods: '',
+                                    bank: currentAmt > 0 ? String(currentAmt) : '',
+                                    loan: '',
+                                  },
+                                }));
+                              }
+                            }}
+                            className="px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                          >
+                            <option value="bank">Bank</option>
+                            <option value="goods">Material Goods</option>
+                            <option value="loan">Loan (2.5%/mo)</option>
+                            <option value="income">Monthly Income</option>
+                            <option value="multi">Multi-Pool (Goods + Bank + Loan)</option>
+                          </select>
+                        ) : (
+                          <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)] px-1">
+                            Wallet
+                          </span>
+                        )}
+
+                        {!isMulti && (
+                          <>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={draftVal}
+                              disabled={!user || linkedSplit?.status === 'settled'}
+                              onChange={(e) =>
+                                setDraftAmounts((prev) => ({ ...prev, [key]: e.target.value }))
+                              }
+                              placeholder="0 Cr"
+                              className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
+                            />
+                            {user && linkedSplit?.status !== 'settled' && (
+                              <button
+                                type="button"
+                                disabled={busyKey === key}
+                                onClick={() =>
+                                  void handleSaveRowShare(
+                                    key,
+                                    mem,
+                                    numVal,
+                                    src as SplitFundingSource,
+                                    false
+                                  )
+                                }
+                                className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                              >
+                                Set
+                              </button>
+                            )}
+                            {isOwn && linkedSplit?.status !== 'settled' && (
+                              <button
+                                type="button"
+                                disabled={busyKey === key || numVal <= 0}
+                                onClick={() =>
+                                  void handleSaveRowShare(
+                                    key,
+                                    mem,
+                                    numVal,
+                                    src as SplitFundingSource,
+                                    true
+                                  )
+                                }
+                                className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer whitespace-nowrap disabled:opacity-40"
+                              >
+                                Pay My Share
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {!isOwn && memberPledgedTotal > 0 && (
+                          <span className="text-[10.5px] font-mono-num text-[var(--warn)] whitespace-nowrap">
+                            Unpaid ({memberPledgedTotal.toLocaleString()} Cr)
+                          </span>
+                        )}
                       </>
                     )}
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {isPaid && entry ? (
-                    <>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-mono-num font-semibold text-[var(--ok)] whitespace-nowrap">
-                        <Check className="w-3.5 h-3.5" />
-                        <span>
-                          Paid {entry.amountCr.toLocaleString()} Cr (
-                          {entry.source === 'st_wallet'
-                            ? 'Wallet'
-                            : entry.source === 'goods'
-                              ? 'Goods'
-                              : entry.source === 'income'
-                                ? 'Income'
-                                : 'Bank'}
-                          )
-                        </span>
-                      </span>
-                      {isOwn && linkedSplit?.status !== 'settled' && (
-                        <button
-                          type="button"
-                          disabled={busyKey === key}
-                          onClick={() => void handleRefundRow(entry, mem)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Refund / Edit</span>
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      {mem.system === 'corps' ? (
-                        <select
-                          value={src}
+                {/* Expanded 3-pool breakdown row when Multi-Pool is active for an unpaid CORPS member */}
+                {!isPaid && isMulti && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[var(--border-line)]">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num">
+                      <label className="inline-flex items-center gap-1">
+                        <span className="text-[var(--ink-muted)]">Goods</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={multiDraft.goods}
                           disabled={!user || linkedSplit?.status === 'settled'}
                           onChange={(e) =>
-                            setDraftSources((prev) => ({
+                            setDraftMulti((prev) => ({
                               ...prev,
-                              [key]: e.target.value as SplitFundingSource,
+                              [key]: { ...multiDraft, goods: e.target.value },
                             }))
                           }
-                          className="px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                          placeholder="0"
+                          className="w-20 px-1.5 py-0.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span className="text-[var(--ink-muted)]">Bank</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={multiDraft.bank}
+                          disabled={!user || linkedSplit?.status === 'settled'}
+                          onChange={(e) =>
+                            setDraftMulti((prev) => ({
+                              ...prev,
+                              [key]: { ...multiDraft, bank: e.target.value },
+                            }))
+                          }
+                          placeholder="0"
+                          className="w-20 px-1.5 py-0.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span className="text-[var(--ink-muted)]">Loan</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={multiDraft.loan}
+                          disabled={!user || linkedSplit?.status === 'settled'}
+                          onChange={(e) =>
+                            setDraftMulti((prev) => ({
+                              ...prev,
+                              [key]: { ...multiDraft, loan: e.target.value },
+                            }))
+                          }
+                          placeholder="0"
+                          className="w-20 px-1.5 py-0.5 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
+                        />
+                      </label>
+                      <span className="text-[10.5px] text-[var(--ink-muted)]">
+                        = <strong className="text-[var(--ink-main)]">{multiTotal.toLocaleString()} Cr</strong>
+                        {multiLoan > 0 && ` (+${calcLoanMonthlyPayment(multiLoan).toLocaleString()} Cr/mo loan)`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {user && linkedSplit?.status !== 'settled' && remainingToPledge > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = Math.max(0, memberPledgedTotal + remainingToPledge);
+                            const rest = Math.max(0, target - multiGoods - multiBank);
+                            setDraftMulti((prev) => ({
+                              ...prev,
+                              [key]: { ...multiDraft, loan: String(rest) },
+                            }));
+                          }}
+                          title="Put remaining unallocated balance onto Loan"
+                          className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
                         >
-                          <option value="bank">Bank</option>
-                          <option value="goods">Material Goods</option>
-                          <option value="income">Monthly Income</option>
-                        </select>
-                      ) : (
-                        <span className="text-[10.5px] font-mono-num text-[var(--ink-muted)] px-1">
-                          Wallet
-                        </span>
+                          Rest → Loan
+                        </button>
                       )}
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={draftVal}
-                        disabled={!user || linkedSplit?.status === 'settled'}
-                        onChange={(e) =>
-                          setDraftAmounts((prev) => ({ ...prev, [key]: e.target.value }))
-                        }
-                        placeholder="0 Cr"
-                        className="w-20 px-1.5 py-1 text-[11px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-canvas)] text-right"
-                      />
                       {user && linkedSplit?.status !== 'settled' && (
                         <button
                           type="button"
                           disabled={busyKey === key}
                           onClick={() =>
-                            void handleSaveRowShare(key, mem, numVal, src, false)
+                            void handleSaveRowMultiShare(mem, multiGoods, multiBank, multiLoan, false)
                           }
                           className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] text-[var(--ink-main)] cursor-pointer whitespace-nowrap disabled:opacity-40"
                         >
@@ -754,23 +1150,18 @@ const InlineStashSplitPanel: React.FC<{
                       {isOwn && linkedSplit?.status !== 'settled' && (
                         <button
                           type="button"
-                          disabled={busyKey === key || numVal <= 0}
+                          disabled={busyKey === key || multiTotal <= 0}
                           onClick={() =>
-                            void handleSaveRowShare(key, mem, numVal, src, true)
+                            void handleSaveRowMultiShare(mem, multiGoods, multiBank, multiLoan, true)
                           }
                           className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer whitespace-nowrap disabled:opacity-40"
                         >
                           Pay My Share
                         </button>
                       )}
-                      {!isOwn && entry && entry.amountCr > 0 && (
-                        <span className="text-[10.5px] font-mono-num text-[var(--warn)] whitespace-nowrap">
-                          Unpaid
-                        </span>
-                      )}
-                    </>
-                  )}
-                </div>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })
@@ -1537,6 +1928,7 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
   onDepositItemFromActiveCharacter,
   onDepositItemFromActiveSpaceTime,
   onApplyJournalEntry,
+  onAddLoanToActiveCharacter,
   onApplySpaceTimeWalletTx,
   onLogActivity,
   onNotify,
@@ -2780,6 +3172,7 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
             activeSpaceTimeRecordId={activeSpaceTimeRecordId}
             onCreateLinkedSplit={handleCreateLinkedSplitForStash}
             onApplyJournalEntry={onApplyJournalEntry}
+            onAddLoanToActiveCharacter={onAddLoanToActiveCharacter}
             onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
             onLogActivity={onLogActivity}
             onClose={() => setExpandedSplitIds((prev) => ({ ...prev, [st.id]: false }))}
@@ -3447,6 +3840,7 @@ export const PartyStashGearHub: React.FC<PartyStashGearHubProps> = ({
           prefillDraft={splitBillPrefill}
           onClearPrefillDraft={onClearSplitBillPrefill}
           onApplyJournalEntry={(entry) => onApplyJournalEntry?.(entry)}
+          onAddLoanToActiveCharacter={onAddLoanToActiveCharacter}
           onDeliverItemToActiveCharacter={onClaimItemToActiveCharacter}
           onLogActivity={(summary, detail) => onLogActivity?.('purchase', summary, detail)}
           onNotify={onNotify}

@@ -23,6 +23,7 @@ import {
   resolveItemReadiness,
 } from '../engine/characterMath';
 import { SavedBuild, makeSafeId } from '../lib/storage';
+import { MultiPoolFundingBar } from './MultiPoolFundingBar';
 
 interface CorpsEquipmentExtrasProps {
   character: CorpsCharacter;
@@ -51,6 +52,7 @@ export const CorpsEquipmentExtras: React.FC<CorpsEquipmentExtrasProps> = ({
   const [vehArmor, setVehArmor] = useState('Sk 8 / BT 4');
   const [vehPassengers, setVehPassengers] = useState('Driver + 3');
   const [vehWeapons, setVehWeapons] = useState('');
+  const [vehCostCr, setVehCostCr] = useState(0);
   const [selectedVdsId, setSelectedVdsId] = useState('');
 
   const presets = character.loadoutPresets || [];
@@ -195,6 +197,8 @@ export const CorpsEquipmentExtras: React.FC<CorpsEquipmentExtrasProps> = ({
       fuelUnit: vehKind === 'mount' ? 'rations' : vehKind === 'drone' ? 'hrs' : 'L',
       passengers: vehPassengers.trim(),
       mountedWeapons: vehWeapons.trim(),
+      costCr: Math.max(0, Math.round(vehCostCr || 0)),
+      chargeTo: vehCostCr > 0 ? 'bank' : 'free',
       notes: '',
       componentDamage: {
         body: 0,
@@ -212,6 +216,7 @@ export const CorpsEquipmentExtras: React.FC<CorpsEquipmentExtrasProps> = ({
     }));
     setVehName('');
     setVehWeapons('');
+    setVehCostCr(0);
     setShowAddVehicle(false);
     onNotify(`Added ${vehKind} "${clean}" to Equipment & Cargo.`);
   };
@@ -231,12 +236,26 @@ export const CorpsEquipmentExtras: React.FC<CorpsEquipmentExtrasProps> = ({
     const armorSummary = build.summary?.primaryStat
       ? build.summary.primaryStat
       : `VDS TL ${build.tl} Hull`;
+    const vdsCost = Math.max(
+      0,
+      Math.round(
+        Number(
+          build.summary?.costCr ??
+            payload.costCr ??
+            payload.totalCostCr ??
+            payload.priceCr ??
+            0
+        ) || 0
+      )
+    );
     const nextVeh: CharLinkedVehicle = {
       id: makeSafeId('veh'),
       name: build.name,
       kind: 'vehicle',
       sourceBuildId: build.id,
       tl: build.tl,
+      costCr: vdsCost,
+      chargeTo: 'free',
       speedSummary: `${speedMs} m/s (${topSpeedKph} kph)`,
       armorSummary,
       cargoCapacityKg: cargoKg,
@@ -529,7 +548,17 @@ export const CorpsEquipmentExtras: React.FC<CorpsEquipmentExtrasProps> = ({
               placeholder="Mounted Weapons (optional)"
               className="px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] text-xs"
             />
-            <div className="flex items-center justify-end gap-1.5">
+            <label className="flex items-center gap-1.5 text-[11px]">
+              <span className="text-[var(--ink-muted)] shrink-0">Cost (Cr)</span>
+              <input
+                type="number"
+                min={0}
+                value={vehCostCr}
+                onChange={(e) => setVehCostCr(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                className="w-full px-2 py-1 border border-[var(--border-line)] bg-[var(--bg-surface)] font-mono-num text-xs"
+              />
+            </label>
+            <div className="sm:col-span-2 flex items-center justify-end gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowAddVehicle(false)}
@@ -596,6 +625,14 @@ export const CorpsEquipmentExtras: React.FC<CorpsEquipmentExtrasProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {/* Purchase Funding (Goods / Bank / Loan Multi-Pool Split) & Monthly Upkeep */}
+                  <MultiPoolFundingBar
+                    asset={veh}
+                    locked={isLocked}
+                    derived={derived}
+                    onUpdate={(patch) => patchVehicle(veh.id, (v) => ({ ...v, ...patch }))}
+                  />
 
                   {/* Fuel & Cargo Row */}
                   <div className="grid grid-cols-2 gap-2 text-[11px] font-mono-num">

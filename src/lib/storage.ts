@@ -2908,6 +2908,7 @@ export interface PartyCollection {
   ownerId: string;
   ownerName: string;
   name: string;
+  campaignName?: string;
   description: string;
   partyCreditsCr: number;
   active: boolean;
@@ -2967,6 +2968,7 @@ export async function listMyParties(uid: string): Promise<PartyCollection[]> {
           ownerId: String(data.ownerId || uid),
           ownerName: String(data.ownerName || 'Player'),
           name: String(data.name || 'Unnamed Party'),
+          campaignName: String(data.campaignName || ''),
           description: String(data.description || ''),
           partyCreditsCr: Number(data.partyCreditsCr || 0),
           active: data.active !== false,
@@ -3089,14 +3091,15 @@ export function subscribeToPartyParticipants(
 export async function createParty(
   uid: string,
   ownerName: string,
-  opts: { name: string; description: string; initialCreditsCr?: number; ownerAvatarData?: string }
+  opts: { name: string; campaignName?: string; description: string; initialCreditsCr?: number; ownerAvatarData?: string }
 ): Promise<PartyCollection> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
     throw new Error('Sign in with Google first to create a Party.');
   }
   const partyCode = makeShareCode('PARTY');
   const cleanOwnerName = clampStr(ownerName || 'Player', 64) || 'Player';
-  const cleanName = clampStr(opts.name, MAX_NAME) || 'Campaign Party';
+  const cleanName = clampStr(opts.name, 100) || 'Campaign Party';
+  const cleanCampaignName = clampStr(opts.campaignName || '', 100);
   const cleanDesc = clampStr(opts.description, 300);
   const cleanCredits = Math.max(
     -1_000_000_000,
@@ -3110,6 +3113,7 @@ export async function createParty(
       ownerId: uid,
       ownerName: cleanOwnerName,
       name: cleanName,
+      campaignName: cleanCampaignName,
       description: cleanDesc,
       partyCreditsCr: cleanCredits,
       active: true,
@@ -3132,6 +3136,7 @@ export async function createParty(
     ownerId: uid,
     ownerName: cleanOwnerName,
     name: cleanName,
+    campaignName: cleanCampaignName,
     description: cleanDesc,
     partyCreditsCr: cleanCredits,
     active: true,
@@ -3178,14 +3183,18 @@ export async function setPartyCampaignActive(partyCode: string, active: boolean)
 export async function updatePartyMeta(
   uid: string,
   party: PartyCollection,
-  patch: Partial<Pick<PartyCollection, 'name' | 'description' | 'active' | 'partyCreditsCr'>>
+  patch: Partial<Pick<PartyCollection, 'name' | 'campaignName' | 'description' | 'active' | 'partyCreditsCr'>>
 ): Promise<PartyCollection> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) {
     throw new Error('Sign in with Google first.');
   }
+  if (party.ownerId !== uid) {
+    throw new Error('Only the Party creator / GM can update Party or Campaign settings.');
+  }
   const next: PartyCollection = {
     ...party,
-    name: clampStr(patch.name ?? party.name, MAX_NAME) || 'Campaign Party',
+    name: clampStr(patch.name ?? party.name, 100) || 'Campaign Party',
+    campaignName: clampStr(patch.campaignName !== undefined ? patch.campaignName : (party.campaignName || ''), 100),
     description: clampStr(patch.description ?? party.description, 300),
     active: patch.active ?? party.active,
     partyCreditsCr: Math.max(
@@ -3199,6 +3208,7 @@ export async function updatePartyMeta(
     await updateDoc(doc(db, 'parties', party.id), {
       ownerName: next.ownerName,
       name: next.name,
+      campaignName: next.campaignName ?? '',
       description: next.description,
       partyCreditsCr: next.partyCreditsCr,
       active: next.active,
@@ -3211,93 +3221,92 @@ export async function updatePartyMeta(
 }
 
 export async function deleteParty(uid: string, partyCode: string): Promise<void> {
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
-  try {
-    const participantsSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'participants'), where('partyId', '==', partyCode), limit(60))
-    );
-    for (const d of participantsSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'participants', d.id)).catch(() => {});
-    }
-    const membersSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'members'), where('partyId', '==', partyCode), limit(60))
-    );
-    for (const d of membersSnap.docs) {
-      await deleteCharacterMediaSubcollection({ kind: 'party_member', partyCode, uid, charId: d.id });
-      await deleteDoc(doc(db, 'parties', partyCode, 'members', d.id));
-    }
-    const stashSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'stash'), where('partyId', '==', partyCode), limit(100))
-    );
-    for (const d of stashSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'stash', d.id));
-    }
-    const presSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'presence'), where('partyId', '==', partyCode), limit(60))
-    );
-    for (const d of presSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'presence', d.id));
-    }
-    const carriesSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'carries'), where('partyId', '==', partyCode), limit(100))
-    );
-    for (const d of carriesSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'carries', d.id));
-    }
-    const splitsSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'split_purchases'), where('partyId', '==', partyCode), limit(100))
-    );
-    for (const d of splitsSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'split_purchases', d.id));
-    }
-    const vehiclesSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'vehicles'), where('partyId', '==', partyCode), limit(100))
-    );
-    for (const d of vehiclesSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'vehicles', d.id)).catch(() => {});
-    }
-    const chatSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'chat'), where('partyId', '==', partyCode), limit(200))
-    );
-    for (const d of chatSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'chat', d.id));
-    }
-    const notesSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'notes'), where('partyId', '==', partyCode), where('visibility', '==', 'party'), limit(100))
-    );
-    for (const d of notesSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'notes', d.id)).catch(() => {});
-    }
-    const reqsSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'action_requests'), where('partyId', '==', partyCode), limit(100))
-    );
-    for (const d of reqsSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'action_requests', d.id)).catch(() => {});
-    }
-    const liveMapsSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'live_maps'), where('partyId', '==', partyCode), limit(30))
-    );
-    for (const d of liveMapsSnap.docs) {
-      const cursorsSnap = await getDocs(
-        query(collection(db, 'parties', partyCode, 'live_maps', d.id, 'cursors'), where('partyId', '==', partyCode), where('mapId', '==', d.id), limit(40))
-      );
-      for (const c of cursorsSnap.docs) {
-        await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id, 'cursors', c.id)).catch(() => {});
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with Google first to delete a Party.');
+  }
+  const wipeSubcollection = async (
+    subName: string,
+    extraWhere?: ReturnType<typeof where>,
+    maxDocs = 200
+  ): Promise<void> => {
+    try {
+      const constraints = extraWhere
+        ? [where('partyId', '==', partyCode), extraWhere, limit(maxDocs)]
+        : [where('partyId', '==', partyCode), limit(maxDocs)];
+      const snap = await getDocs(query(collection(db, 'parties', partyCode, subName), ...constraints));
+      for (const d of snap.docs) {
+        await deleteDoc(doc(db, 'parties', partyCode, subName, d.id)).catch(() => {});
       }
-      await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id)).catch(() => {});
+    } catch {
+      // Non-fatal: continue tearing down remaining subcollections and parent doc
     }
-    const treesSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'skill_trees'), where('partyId', '==', partyCode), limit(40))
-    );
-    for (const d of treesSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'skill_trees', d.id)).catch(() => {});
+  };
+
+  try {
+    // 1. Delete nested media under members, then members themselves
+    try {
+      const membersSnap = await getDocs(
+        query(collection(db, 'parties', partyCode, 'members'), where('partyId', '==', partyCode), limit(60))
+      );
+      for (const d of membersSnap.docs) {
+        await deleteCharacterMediaSubcollection({ kind: 'party_member', partyCode, uid, charId: d.id }).catch(() => {});
+        await deleteDoc(doc(db, 'parties', partyCode, 'members', d.id)).catch(() => {});
+      }
+    } catch {
+      // ignore and continue
     }
-    const logsSnap = await getDocs(
-      query(collection(db, 'parties', partyCode, 'activity_logs'), where('partyId', '==', partyCode), limit(200))
-    );
-    for (const d of logsSnap.docs) {
-      await deleteDoc(doc(db, 'parties', partyCode, 'activity_logs', d.id)).catch(() => {});
+
+    // 2. Delete nested live_map cursors, then live_maps
+    try {
+      const liveMapsSnap = await getDocs(
+        query(collection(db, 'parties', partyCode, 'live_maps'), where('partyId', '==', partyCode), limit(40))
+      );
+      for (const d of liveMapsSnap.docs) {
+        try {
+          const cursorsSnap = await getDocs(
+            query(
+              collection(db, 'parties', partyCode, 'live_maps', d.id, 'cursors'),
+              where('partyId', '==', partyCode),
+              where('mapId', '==', d.id),
+              limit(60)
+            )
+          );
+          for (const c of cursorsSnap.docs) {
+            await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id, 'cursors', c.id)).catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
+        await deleteDoc(doc(db, 'parties', partyCode, 'live_maps', d.id)).catch(() => {});
+      }
+    } catch {
+      // ignore and continue
     }
+
+    // 3. Wipe every remaining party subcollection BEFORE removing the parent party doc
+    await wipeSubcollection('participants', undefined, 80);
+    await wipeSubcollection('stash', undefined, 200);
+    await wipeSubcollection('presence', undefined, 80);
+    await wipeSubcollection('carries', undefined, 150);
+    await wipeSubcollection('split_purchases', undefined, 150);
+    await wipeSubcollection('vehicles', undefined, 100);
+    await wipeSubcollection('chat', undefined, 300);
+    await wipeSubcollection('notes', where('visibility', '==', 'party'), 150);
+    await wipeSubcollection('notes', where('authorUid', '==', uid), 150);
+    await wipeSubcollection('action_requests', undefined, 150);
+    await wipeSubcollection('skill_trees', undefined, 60);
+    await wipeSubcollection('cultural_limits', undefined, 60);
+    await wipeSubcollection('duty_packages', undefined, 60);
+    await wipeSubcollection('activity_logs', undefined, 300);
+    await wipeSubcollection('handouts', where('visibility', '==', 'party'), 150);
+    await wipeSubcollection('handouts', where('authorUid', '==', uid), 150);
+    await wipeSubcollection('shared_items', undefined, 200);
+
+    // 4. Delete known combat_state singleton docs explicitly
+    await deleteDoc(doc(db, 'parties', partyCode, 'combat_state', 'current')).catch(() => {});
+    await deleteDoc(doc(db, 'parties', partyCode, 'combat_state', 'gm_private')).catch(() => {});
+
+    // 5. Delete parent party doc LAST (subcollection rules read getParty(partyCode).ownerId)
     await deleteDoc(doc(db, 'parties', partyCode));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `parties/${partyCode}`);
@@ -3596,6 +3605,7 @@ export function subscribeToParty(
         ownerId: String(data.ownerId || ''),
         ownerName: String(data.ownerName || 'Player'),
         name: String(data.name || 'Campaign Party'),
+        campaignName: String(data.campaignName || ''),
         description: String(data.description || ''),
         partyCreditsCr: Number(data.partyCreditsCr || 0),
         active: data.active !== false,
@@ -4171,7 +4181,7 @@ export async function cleanupPartyCarriesForUser(
 
 // ── PARTY SPLIT-COST PURCHASES (/parties/{partyCode}/split_purchases/{id}) ───
 
-export type SplitFundingSource = 'bank' | 'goods' | 'income' | 'party_credits' | 'st_wallet';
+export type SplitFundingSource = 'bank' | 'goods' | 'loan' | 'income' | 'party_credits' | 'st_wallet';
 
 export interface SplitContribution {
   uid: string;

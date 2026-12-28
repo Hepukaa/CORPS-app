@@ -113,6 +113,7 @@ function sanitizeMonthlyShares(raw: unknown): PartyMonthlyShareEntry[] {
   const validSources: SplitFundingSource[] = [
     'bank',
     'goods',
+    'loan',
     'income',
     'party_credits',
     'st_wallet',

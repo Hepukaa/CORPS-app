@@ -1318,10 +1318,17 @@ function buildWeaponLine(
     if (src !== 'free' && (it.costCr || 0) > 0) {
       const split = calcItemFundingSplit(it);
       if (src === 'split') {
-        parts.push(`Paid: Goods ${split.goodsCr.toLocaleString()} + Bank ${split.bankCr.toLocaleString()} Cr`);
+        const segs: string[] = [];
+        if (split.goodsCr > 0) segs.push(`Goods ${split.goodsCr.toLocaleString()}`);
+        if (split.bankCr > 0) segs.push(`Bank ${split.bankCr.toLocaleString()}`);
+        if (split.loanCr > 0) segs.push(`Loan ${split.loanCr.toLocaleString()}`);
+        parts.push(`Paid: ${segs.join(' + ') || '0'} Cr`);
       } else if (src === 'loan') {
+        const downSegs: string[] = [];
+        if (split.goodsCr > 0) downSegs.push(`${split.goodsCr.toLocaleString()} Goods`);
+        if (split.bankCr > 0) downSegs.push(`${split.bankCr.toLocaleString()} Bank`);
         parts.push(
-          `Loan ${split.loanCr.toLocaleString()} Cr${split.bankCr > 0 ? ` (Down ${split.bankCr.toLocaleString()} Bank)` : ''}`
+          `Loan ${split.loanCr.toLocaleString()} Cr${downSegs.length ? ` (Down ${downSegs.join(' + ')})` : ''}`
         );
       } else {
         parts.push(`${CHARGE_SOURCE_LABELS[src].replace(/^Charge:\s*/, '')}: ${(it.costCr || 0).toLocaleString()} Cr`);

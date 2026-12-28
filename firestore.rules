@@ -433,7 +433,7 @@ service cloud.firestore {
         'partyCreditsCr', 'active', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'ownerId', 'ownerName', 'name', 'description',
+        'id', 'ownerId', 'ownerName', 'name', 'campaignName', 'description',
         'partyCreditsCr', 'active', 'campaignActive', 'campaignStartedAtMs',
         'createdAt', 'updatedAt'
       ]) &&
@@ -442,6 +442,7 @@ service cloud.firestore {
       isValidId(data.ownerId) &&
       data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 64 &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      (!('campaignName' in data) || (data.campaignName is string && data.campaignName.size() <= 100)) &&
       data.description is string && data.description.size() <= 300 &&
       data.partyCreditsCr is number && data.partyCreditsCr >= -1000000000 && data.partyCreditsCr <= 1000000000000 &&
       data.active is bool &&
@@ -2371,9 +2372,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1 (Party Owner): Update party metadata, active toggle, campaign session toggle, or credits pool
+          // Tier 1 (Party Owner): Update party metadata, campaign name, active toggle, campaign session toggle, or credits pool
           (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'ownerName', 'name', 'description', 'partyCreditsCr', 'active', 'campaignActive', 'campaignStartedAtMs', 'updatedAt'
+            'ownerName', 'name', 'campaignName', 'description', 'partyCreditsCr', 'active', 'campaignActive', 'campaignStartedAtMs', 'updatedAt'
           ])) ||
           // Tier 2 (Signed-In Member on active party): Update shared party credits pool or start/end campaign session
           (existing().active == true && canUseParties() && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -2801,7 +2802,11 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'imageData', 'deleted', 'deletedAt']);
-        allow delete: if false;
+        allow delete: if isVerified()
+          && isValidShareCode(partyCode)
+          && isValidDocId(msgId)
+          && partyExists(partyCode)
+          && isPartyOwner(partyCode);
       }
 
       // Player-authored notes on party characters (party-visible or strictly author-private)

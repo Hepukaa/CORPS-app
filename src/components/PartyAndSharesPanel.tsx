@@ -18,6 +18,7 @@ import {
   LogOut,
   MessageSquare,
   Package,
+  Pencil,
   Plus,
   Search,
   Share2,
@@ -36,6 +37,7 @@ import {
   CharAttrKey,
   CharEquipmentItem,
   CharJournalEntry,
+  CharLoanEntry,
   CharPowerEntry,
   CorpsCharacter,
   calcCharacter,
@@ -95,6 +97,7 @@ import {
   subscribeToPartySplitPurchases,
   subscribeToPartyVehicles,
   unlinkCharacterFromParty,
+  updatePartyMeta,
   upsertPartyParticipant,
 } from '../lib/storage';
 import {
@@ -160,6 +163,7 @@ interface PartyAndSharesPanelProps {
   }) => Promise<void>;
   onRemoveSubscription: (subId: string) => Promise<void>;
   onPartyCreated: (party: PartyCollection) => void;
+  onPartyUpdated?: (party: PartyCollection) => void;
   onPartyDeleted: (partyCode: string) => void;
   onClaimItemToActiveCharacter: (item: CharEquipmentItem) => void;
   onAddPowerToActiveCharacter?: (entry: CharPowerEntry) => void;
@@ -172,6 +176,7 @@ interface PartyAndSharesPanelProps {
     itemId: string
   ) => void;
   onApplyJournalEntry?: (entry: CharJournalEntry) => void;
+  onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
   onApplySpaceTimeWalletTx?: (tx: STWalletTx) => void;
   onCopyBorrowedItemsPermanently?: (items: CharEquipmentItem[]) => Promise<void>;
   onOpenDmWithUser?: (uid: string, displayName: string) => void;
@@ -457,6 +462,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onSaveSubscription,
   onRemoveSubscription,
   onPartyCreated,
+  onPartyUpdated,
   onPartyDeleted,
   onClaimItemToActiveCharacter,
   onAddPowerToActiveCharacter,
@@ -466,6 +472,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   onDepositItemFromActiveCharacter,
   onDepositItemFromActiveSpaceTime,
   onApplyJournalEntry,
+  onAddLoanToActiveCharacter,
   onApplySpaceTimeWalletTx,
   onCopyBorrowedItemsPermanently,
   onOpenDmWithUser,
@@ -497,6 +504,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
   const [joinPartyBusy, setJoinPartyBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newPartyName, setNewPartyName] = useState('');
+  const [newCampaignName, setNewCampaignName] = useState('');
   const [newPartyDesc, setNewPartyDesc] = useState('');
   const [newPartyCredits, setNewPartyCredits] = useState('0');
   const [creatingParty, setCreatingParty] = useState(false);
@@ -573,6 +581,12 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
 
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [confirmDeleteParty, setConfirmDeleteParty] = useState(false);
+  const [deletingParty, setDeletingParty] = useState(false);
+  const [editingHeaderMeta, setEditingHeaderMeta] = useState(false);
+  const [editPartyName, setEditPartyName] = useState('');
+  const [editCampaignName, setEditCampaignName] = useState('');
+  const [editPartyDesc, setEditPartyDesc] = useState('');
+  const [savingHeaderMeta, setSavingHeaderMeta] = useState(false);
 
   // Periodic tick every 15s to refresh stale presence filter (>65s)
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -599,9 +613,25 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       return;
     }
     setPartyError(null);
+    setConfirmDeleteParty(false);
+    setEditingHeaderMeta(false);
     const unsubMain = subscribeToParty(
       activePartyCode,
-      (meta) => setPartyMeta(meta),
+      (meta) => {
+        setPartyMeta(meta);
+        if (!meta) {
+          setPartyParticipants([]);
+          setPartyMembers([]);
+          setPartyStash([]);
+          setPartySharedItems([]);
+          setPartyPresence([]);
+          setPartyCarries([]);
+          setPartySplitPurchases([]);
+          setPartyVehicles([]);
+          setPartyNotes([]);
+          setPartyActionRequests([]);
+        }
+      },
       (members) => setPartyMembers(members),
       (stash) => setPartyStash(stash),
       (pres) => setPartyPresence(pres),
@@ -1019,6 +1049,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
     try {
       const created = await createParty(user.uid, displayName, {
         name: newPartyName.trim() || 'Campaign Party',
+        campaignName: newCampaignName.trim(),
         description: newPartyDesc.trim(),
         initialCreditsCr: Number(newPartyCredits) || 0,
         ownerAvatarData: myAvatarData,
@@ -1027,13 +1058,14 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       await onSaveSubscription({
         kind: 'party',
         code: created.id,
-        title: created.name,
+        title: created.campaignName ? `${created.campaignName} · ${created.name}` : created.name,
         ownerName: created.ownerName,
       });
       onSelectCharShareCode(null);
       onSelectPartyCode(created.id);
       setCreateOpen(false);
       setNewPartyName('');
+      setNewCampaignName('');
       setNewPartyDesc('');
       setNewPartyCredits('0');
       onNotify(`Created Party "${created.name}" (${created.id}).`);
@@ -1041,6 +1073,62 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
       onNotify(err instanceof Error ? err.message : 'Failed to create Party.');
     } finally {
       setCreatingParty(false);
+    }
+  };
+
+  const openHeaderMetaEditor = () => {
+    if (!partyMeta || !user || user.uid !== partyMeta.ownerId) return;
+    setEditPartyName(partyMeta.name || '');
+    setEditCampaignName(partyMeta.campaignName || '');
+    setEditPartyDesc(partyMeta.description || '');
+    setEditingHeaderMeta(true);
+  };
+
+  const handleSaveHeaderMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !partyMeta || user.uid !== partyMeta.ownerId) return;
+    const cleanName = editPartyName.trim();
+    if (!cleanName) {
+      onNotify('Party name cannot be empty.');
+      return;
+    }
+    setSavingHeaderMeta(true);
+    try {
+      const updated = await updatePartyMeta(user.uid, partyMeta, {
+        name: cleanName,
+        campaignName: editCampaignName.trim(),
+        description: editPartyDesc.trim(),
+      });
+      setPartyMeta(updated);
+      onPartyUpdated?.(updated);
+      setEditingHeaderMeta(false);
+      onNotify(
+        updated.campaignName
+          ? `Renamed Party to "${updated.name}" · Campaign "${updated.campaignName}".`
+          : `Renamed Party to "${updated.name}".`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to update Party & Campaign names.');
+    } finally {
+      setSavingHeaderMeta(false);
+    }
+  };
+
+  const handleConfirmDeleteHostedParty = async () => {
+    if (!user || !partyMeta || user.uid !== partyMeta.ownerId || deletingParty) return;
+    const targetCode = partyMeta.id;
+    const targetName = partyMeta.name;
+    setDeletingParty(true);
+    try {
+      await deleteParty(user.uid, targetCode);
+      setConfirmDeleteParty(false);
+      onPartyDeleted(targetCode);
+      onSelectPartyCode(null);
+      onNotify(`Stopped hosting and deleted Party "${targetName}". All linked characters have been un-synced.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to delete Party.');
+    } finally {
+      setDeletingParty(false);
     }
   };
 
@@ -1157,9 +1245,17 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
               />
               <input
                 type="text"
+                value={newCampaignName}
+                onChange={(e) => setNewCampaignName(e.target.value)}
+                placeholder="Campaign Name (optional, e.g. Operation Glass Horizon)"
+                maxLength={100}
+                className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+              />
+              <input
+                type="text"
                 value={newPartyDesc}
                 onChange={(e) => setNewPartyDesc(e.target.value)}
-                placeholder="Campaign / GM Notes (optional)"
+                placeholder="GM / Session Notes (optional)"
                 maxLength={300}
                 className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
               />
@@ -1281,8 +1377,15 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                       : 'border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)]'
                   }`}
                 >
-                  <span className="font-semibold truncate">{p.name}</span>
-                  <span className="font-mono-num text-[10px] text-[var(--ink-muted)]">{p.id}</span>
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">{p.name}</div>
+                    {p.campaignName?.trim() && (
+                      <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                        Campaign: {p.campaignName}
+                      </div>
+                    )}
+                  </div>
+                  <span className="font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">{p.id}</span>
                 </button>
               ))}
               {myCharShares.map((s) => (
@@ -1321,131 +1424,241 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
             {partyMeta && (
               <>
                 {/* Party Header */}
-                <div className="pb-2.5 border-b border-[var(--border-line)] flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-base font-bold text-[var(--ink-main)]">{partyMeta.name}</h2>
-                      <span className="font-mono-num text-[11px] px-1.5 py-0.5 border border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]">
-                        {partyMeta.id}
-                      </span>
+                <div className="pb-2.5 border-b border-[var(--border-line)] space-y-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      {partyMeta.campaignName?.trim() && (
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+                          Campaign · {partyMeta.campaignName}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-base font-bold text-[var(--ink-main)]">{partyMeta.name}</h2>
+                        <span className="font-mono-num text-[11px] px-1.5 py-0.5 border border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]">
+                          {partyMeta.id}
+                        </span>
+                        {user?.uid === partyMeta.ownerId && (
+                          <button
+                            type="button"
+                            onClick={() => (editingHeaderMeta ? setEditingHeaderMeta(false) : openHeaderMetaEditor())}
+                            title="Rename Party Name, Campaign Name, or Notes (Party creator / GM only)"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                          >
+                            <Pencil className="w-2.5 h-2.5" />
+                            <span>Rename</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                        Host: {partyMeta.ownerName} · {trackedUsers.length} User
+                        {trackedUsers.length === 1 ? '' : 's'} · {partyMembers.length} Operative
+                        {partyMembers.length === 1 ? '' : 's'} · Pool:{' '}
+                        <strong className="font-mono-num text-[var(--ink-main)]">
+                          {partyMeta.partyCreditsCr.toLocaleString()} Cr
+                        </strong>
+                      </div>
+                      {partyMeta.description && (
+                        <p className="text-[11px] text-[var(--ink-muted)] mt-1">{partyMeta.description}</p>
+                      )}
                     </div>
-                    <div className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                      Host: {partyMeta.ownerName} · {trackedUsers.length} User
-                      {trackedUsers.length === 1 ? '' : 's'} · {partyMembers.length} Operative
-                      {partyMembers.length === 1 ? '' : 's'} · Pool:{' '}
-                      <strong className="font-mono-num text-[var(--ink-main)]">
-                        {partyMeta.partyCreditsCr.toLocaleString()} Cr
-                      </strong>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(!user || !myParticipantRecord) && (
+                        <button
+                          type="button"
+                          disabled={joinPartyBusy}
+                          onClick={() => void handleJoinPartyWithoutCharacter()}
+                          title="Join this Party group with your user profile (no character linking required)"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          <span>{joinPartyBusy ? 'Joining…' : 'Join Party'}</span>
+                        </button>
+                      )}
+                      {onOpenPartyChat && user && (
+                        <button
+                          type="button"
+                          onClick={onOpenPartyChat}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
+                        >
+                          <MessageSquare className="w-3 h-3" />
+                          <span>Party Chat</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setExportModalOpen(true)}
+                        title="Copy full party overview, wealth/equipment ledger, all character sheets, or debug JSON"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                      >
+                        <Download className="w-3 h-3 text-[var(--accent)]" />
+                        <span>Copy Party</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyLink(buildPartyUrl(partyMeta.id), 'party-url')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                      >
+                        {copiedCode === 'party-url' ? <Check className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
+                        <span>{copiedCode === 'party-url' ? 'Copied Link' : 'Copy ?party Link'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyLink(partyMeta.id, 'party-code')}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
+                      >
+                        {copiedCode === 'party-code' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>Code</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onSaveSubscription({
+                            kind: 'party',
+                            code: partyMeta.id,
+                            title: partyMeta.campaignName
+                              ? `${partyMeta.campaignName} · ${partyMeta.name}`
+                              : partyMeta.name,
+                            ownerName: partyMeta.ownerName,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
+                      >
+                        {isPartyPinned ? (
+                          <BookmarkCheck className="w-3 h-3 text-[var(--ok)]" />
+                        ) : (
+                          <Bookmark className="w-3 h-3" />
+                        )}
+                        <span>{isPartyPinned ? 'Pinned' : 'Pin Party'}</span>
+                      </button>
+                      {user && (
+                        <button
+                          type="button"
+                          onClick={() => setLeavePrompt({ mode: 'leave_party' })}
+                          title="Leave this Party (automatically cleans up carried items and restores weights)"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] text-[var(--warn)] hover:border-[var(--warn)] cursor-pointer"
+                        >
+                          <LogOut className="w-3 h-3" />
+                          <span>Leave</span>
+                        </button>
+                      )}
+                      {user?.uid === partyMeta.ownerId && (
+                        <button
+                          type="button"
+                          disabled={deletingParty}
+                          onClick={() => setConfirmDeleteParty((v) => !v)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] border cursor-pointer disabled:opacity-50 ${
+                            confirmDeleteParty
+                              ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
+                              : 'border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)]'
+                          }`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{deletingParty ? 'Deleting…' : 'Delete'}</span>
+                        </button>
+                      )}
                     </div>
-                    {partyMeta.description && (
-                      <p className="text-[11px] text-[var(--ink-muted)] mt-1">{partyMeta.description}</p>
-                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(!user || !myParticipantRecord) && (
-                      <button
-                        type="button"
-                        disabled={joinPartyBusy}
-                        onClick={() => void handleJoinPartyWithoutCharacter()}
-                        title="Join this Party group with your user profile (no character linking required)"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
-                      >
-                        <UserPlus className="w-3 h-3" />
-                        <span>{joinPartyBusy ? 'Joining…' : 'Join Party'}</span>
-                      </button>
-                    )}
-                    {onOpenPartyChat && user && (
-                      <button
-                        type="button"
-                        onClick={onOpenPartyChat}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
-                      >
-                        <MessageSquare className="w-3 h-3" />
-                        <span>Party Chat</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setExportModalOpen(true)}
-                      title="Copy full party overview, wealth/equipment ledger, all character sheets, or debug JSON"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                  {/* Inline GM Rename Form */}
+                  {editingHeaderMeta && user?.uid === partyMeta.ownerId && (
+                    <form
+                      onSubmit={(e) => void handleSaveHeaderMeta(e)}
+                      className="p-2.5 border border-[var(--border-line)] bg-[var(--bg-canvas)] space-y-2"
                     >
-                      <Download className="w-3 h-3 text-[var(--accent)]" />
-                      <span>Copy Party</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => copyLink(buildPartyUrl(partyMeta.id), 'party-url')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
-                    >
-                      {copiedCode === 'party-url' ? <Check className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
-                      <span>{copiedCode === 'party-url' ? 'Copied Link' : 'Copy ?party Link'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => copyLink(partyMeta.id, 'party-code')}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
-                    >
-                      {copiedCode === 'party-code' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      <span>Code</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onSaveSubscription({
-                          kind: 'party',
-                          code: partyMeta.id,
-                          title: partyMeta.name,
-                          ownerName: partyMeta.ownerName,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)] cursor-pointer"
-                    >
-                      {isPartyPinned ? (
-                        <BookmarkCheck className="w-3 h-3 text-[var(--ok)]" />
-                      ) : (
-                        <Bookmark className="w-3 h-3" />
-                      )}
-                      <span>{isPartyPinned ? 'Pinned' : 'Pin Party'}</span>
-                    </button>
-                    {user && (
-                      <button
-                        type="button"
-                        onClick={() => setLeavePrompt({ mode: 'leave_party' })}
-                        title="Leave this Party (automatically cleans up carried items and restores weights)"
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border border-[var(--border-line)] text-[var(--warn)] hover:border-[var(--warn)] cursor-pointer"
-                      >
-                        <LogOut className="w-3 h-3" />
-                        <span>Leave</span>
-                      </button>
-                    )}
-                    {user?.uid === partyMeta.ownerId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!confirmDeleteParty) {
-                            setConfirmDeleteParty(true);
-                            return;
-                          }
-                          setConfirmDeleteParty(false);
-                          void deleteParty(user.uid, partyMeta.id).then(() => {
-                            onPartyDeleted(partyMeta.id);
-                            onSelectPartyCode(null);
-                            onNotify(`Deleted Party "${partyMeta.name}".`);
-                          });
-                        }}
-                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] border cursor-pointer ${
-                          confirmDeleteParty
-                            ? 'border-[var(--danger)] bg-[var(--danger)] text-white font-semibold'
-                            : 'border-[var(--border-line)] text-[var(--danger)]'
-                        }`}
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>{confirmDeleteParty ? 'Confirm Delete?' : 'Delete'}</span>
-                      </button>
-                    )}
-                  </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Party Name
+                          </span>
+                          <input
+                            type="text"
+                            value={editPartyName}
+                            onChange={(e) => setEditPartyName(e.target.value)}
+                            maxLength={100}
+                            required
+                            className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Campaign Name (optional)
+                          </span>
+                          <input
+                            type="text"
+                            value={editCampaignName}
+                            onChange={(e) => setEditCampaignName(e.target.value)}
+                            maxLength={100}
+                            placeholder="e.g. Operation Glass Horizon"
+                            className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-0.5">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                          GM / Session Notes (optional)
+                        </span>
+                        <input
+                          type="text"
+                          value={editPartyDesc}
+                          onChange={(e) => setEditPartyDesc(e.target.value)}
+                          maxLength={300}
+                          className="w-full px-2 py-1 text-xs border border-[var(--border-line)] bg-[var(--bg-surface)]"
+                        />
+                      </label>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={savingHeaderMeta}
+                          onClick={() => setEditingHeaderMeta(false)}
+                          className="px-2.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingHeaderMeta}
+                          className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>{savingHeaderMeta ? 'Saving…' : 'Save Changes'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Host Delete Party Confirmation Banner */}
+                  {confirmDeleteParty && user?.uid === partyMeta.ownerId && (
+                    <div className="p-2.5 border border-[var(--danger)] bg-[var(--danger)]/10 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[var(--ink-main)] space-y-0.5">
+                        <div className="font-semibold text-[var(--danger)]">
+                          Stop hosting and permanently delete "{partyMeta.name}"?
+                        </div>
+                        <div className="text-[var(--ink-muted)]">
+                          Unlinks all characters, drops shared party gear, carries, split bills, and live campaign hosting. Personal character items remain untouched.
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={deletingParty}
+                          onClick={() => setConfirmDeleteParty(false)}
+                          className="px-2.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] cursor-pointer disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingParty}
+                          onClick={() => void handleConfirmDeleteHostedParty()}
+                          className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold border border-[var(--danger)] bg-[var(--danger)] text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{deletingParty ? 'Stopping & Deleting…' : 'Stop Hosting & Delete'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Combined Party Finances Summary */}
@@ -2072,6 +2285,7 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                     onDepositItemFromActiveCharacter={onDepositItemFromActiveCharacter}
                     onDepositItemFromActiveSpaceTime={onDepositItemFromActiveSpaceTime}
                     onApplyJournalEntry={onApplyJournalEntry}
+                    onAddLoanToActiveCharacter={onAddLoanToActiveCharacter}
                     onApplySpaceTimeWalletTx={onApplySpaceTimeWalletTx}
                     onLogActivity={(kind, summary, detail) => onLogActivity?.(kind, summary, detail)}
                     onNotify={onNotify}

@@ -207,6 +207,7 @@ import {
 } from './FieldCalculatorsPanel';
 import { AmmoTrackerBar } from './AmmoTrackerBar';
 import { BleedingTraumaPanel } from './BleedingTraumaPanel';
+import { MultiPoolFundingBar } from './MultiPoolFundingBar';
 import { ReferenceCompendiumPanel } from './ReferenceCompendiumPanel';
 import { parseSharedCharacterPayload } from './LiveCharacterViewerModal';
 import { getMemberCarryAdjustment, parseCarryItemsJson } from './PartyCollaborationPanels';
@@ -1510,43 +1511,79 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
   const handlePayMySharedItemShare = async (
     sp: PartySplitPurchase,
-    contrib: SplitContribution
+    contribsToPay: SplitContribution[]
   ) => {
     if (!activePartyCode || !user?.uid || isSharedTab) return;
-    if (contrib.applied) return;
+    const unpaid = contribsToPay.filter((c) => !c.applied && c.amountCr > 0 && c.source !== 'party_credits');
+    if (unpaid.length === 0) return;
     setSharedGearBusyId(sp.id);
     try {
-      const srcLabel =
-        contrib.source === 'goods'
-          ? 'Material Goods'
-          : contrib.source === 'income'
-            ? 'Monthly Income'
-            : 'Bank';
-      const entry: CharJournalEntry = {
-        id: makeSafeId('jrn'),
-        date: new Date().toISOString().slice(0, 10),
-        title: `Shared Gear: ${sp.itemName}`,
-        notes: `Paid ${contrib.amountCr.toLocaleString()} Cr from ${srcLabel} in Party "${activePartyName || activePartyCode}".`,
-        apDelta: 0,
-        spDelta: 0,
-        aspDelta: 0,
-        bankDelta: contrib.source === 'goods' || contrib.source === 'income' ? 0 : -Math.abs(contrib.amountCr),
-        goodsDelta: contrib.source === 'goods' ? -Math.abs(contrib.amountCr) : 0,
-        incomeDelta: contrib.source === 'income' ? -Math.abs(contrib.amountCr) : 0,
-      };
-      if (onApplyJournalEntry) {
-        onApplyJournalEntry(entry);
-      } else {
+      let bankTotal = 0;
+      let goodsTotal = 0;
+      let incomeTotal = 0;
+      let loanTotal = 0;
+      for (const c of unpaid) {
+        const amt = Math.abs(Math.round(Number(c.amountCr) || 0));
+        if (c.source === 'goods') goodsTotal += amt;
+        else if (c.source === 'income') incomeTotal += amt;
+        else if (c.source === 'loan') loanTotal += amt;
+        else bankTotal += amt;
+      }
+      const totalPaid = bankTotal + goodsTotal + incomeTotal + loanTotal;
+      const poolParts: string[] = [];
+      if (goodsTotal > 0) poolParts.push(`${goodsTotal.toLocaleString()} Cr Goods`);
+      if (bankTotal > 0) poolParts.push(`${bankTotal.toLocaleString()} Cr Bank`);
+      if (incomeTotal > 0) poolParts.push(`${incomeTotal.toLocaleString()} Cr Income`);
+      if (loanTotal > 0) poolParts.push(`${loanTotal.toLocaleString()} Cr Loan`);
+
+      if (bankTotal > 0 || goodsTotal > 0 || incomeTotal > 0) {
+        const entry: CharJournalEntry = {
+          id: makeSafeId('jrn'),
+          date: new Date().toISOString().slice(0, 10),
+          title: `Shared Gear: ${sp.itemName}`,
+          notes: `Paid ${poolParts.join(' + ')} in Party "${activePartyName || activePartyCode}".`,
+          apDelta: 0,
+          spDelta: 0,
+          aspDelta: 0,
+          bankDelta: -bankTotal,
+          goodsDelta: -goodsTotal,
+          incomeDelta: -incomeTotal,
+        };
+        if (onApplyJournalEntry) {
+          onApplyJournalEntry(entry);
+        } else {
+          setCharacter((prev) => ({
+            ...prev,
+            journal: [entry, ...(prev.journal || [])],
+          }));
+        }
+      }
+
+      if (loanTotal > 0) {
+        const monthly = calcLoanMonthlyPayment(loanTotal);
         setCharacter((prev) => ({
           ...prev,
-          journal: [entry, ...(prev.journal || [])],
+          loans: [
+            {
+              id: makeSafeId('loan'),
+              name: `Shared Gear: ${sp.itemName}`,
+              lender: `Party Split (${activePartyName || activePartyCode})`,
+              loanType: 'goods',
+              principalCr: loanTotal,
+              paidPrincipalCr: 0,
+              monthlyPaymentCr: monthly,
+              deductFromIncome: true,
+              note: `Financed ${loanTotal.toLocaleString()} Cr share (${poolParts.join(' + ')})`,
+            },
+            ...(prev.loans || []),
+          ],
         }));
       }
+
+      const paidKeys = new Set(unpaid.map((c) => `${c.uid}:${c.charId}:${c.source}`));
       const contribs = parseSplitContributions(sp);
       const updatedContribs = contribs.map((c) =>
-        c.charId === contrib.charId && c.uid === contrib.uid && c.source === contrib.source
-          ? { ...c, applied: true }
-          : c
+        paidKeys.has(`${c.uid}:${c.charId}:${c.source}`) ? { ...c, applied: true } : c
       );
       const allPaid =
         updatedContribs.length > 0 && updatedContribs.every((c) => c.applied || c.amountCr <= 0);
@@ -1554,7 +1591,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         contributions: updatedContribs,
         status: allPaid ? 'settled' : sp.status,
       });
-      onNotify(`Paid your ${contrib.amountCr.toLocaleString()} Cr share for "${sp.itemName}".`);
+      onNotify(`Paid your ${totalPaid.toLocaleString()} Cr share (${poolParts.join(' + ')}) for "${sp.itemName}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not record payment.');
     } finally {
@@ -6789,33 +6826,45 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           </div>
                         )}
 
-                        {/* Equipment items bought on loan summary */}
-                        {character.equipment.filter((it) => it.chargeTo === 'loan').length > 0 && (
-                          <div className="space-y-0.5">
-                            <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
-                              Financed Equipment Items
+                        {/* Equipment items & linked vehicles financed via Loan or Multi-Pool Split */}
+                        {(() => {
+                          const financedAssets = [
+                            ...character.equipment.map((it) => ({
+                              id: it.id,
+                              name: it.name,
+                              sp: calcItemFundingSplit(it),
+                              monthlyCostCr: it.monthlyCostCr,
+                            })),
+                            ...(character.linkedVehicles || []).map((v) => ({
+                              id: `veh_${v.id}`,
+                              name: `${v.name} (Vehicle)`,
+                              sp: calcItemFundingSplit(v),
+                              monthlyCostCr: v.monthlyCostCr,
+                            })),
+                          ].filter((x) => x.sp.loanCr > 0);
+                          if (financedAssets.length === 0) return null;
+                          return (
+                            <div className="space-y-0.5">
+                              <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+                                Financed Equipment &amp; Vehicles
+                              </div>
+                              {financedAssets.map((asset) => (
+                                <div
+                                  key={asset.id}
+                                  className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
+                                >
+                                  <span className="truncate font-sans font-medium text-[var(--ink-main)]">
+                                    {asset.name}
+                                  </span>
+                                  <span className="shrink-0 text-[var(--accent-sec)]">
+                                    {asset.sp.loanCr.toLocaleString()}Cr
+                                    {asset.monthlyCostCr ? ` (${asset.monthlyCostCr}/mo)` : ''}
+                                  </span>
+                                </div>
+                              ))}
                             </div>
-                            {character.equipment
-                              .filter((it) => it.chargeTo === 'loan')
-                              .map((it) => {
-                                const sp = calcItemFundingSplit(it);
-                                return (
-                                  <div
-                                    key={it.id}
-                                    className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num"
-                                  >
-                                    <span className="truncate font-sans font-medium text-[var(--ink-main)]">
-                                      {it.name}
-                                    </span>
-                                    <span className="shrink-0 text-[var(--accent-sec)]">
-                                      {sp.loanCr.toLocaleString()}Cr
-                                      {it.monthlyCostCr ? ` (${it.monthlyCostCr}/mo)` : ''}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         {/* Active Loans List */}
                         {(character.loans || []).length > 0 ? (
@@ -8332,11 +8381,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           </div>
                           <div
                             className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1"
-                            title={
-                              punchMod
-                                ? `${punchMod.title} · Punch Formula: ${derived.punchFormulaText}`
-                                : `Punch Formula: ${derived.punchFormulaText}`
-                            }
+                            title={(() => {
+                              const baseLabel = character.punchFormula
+                                ? `Custom Punch Formula: ${derived.punchFormulaText} (Default: STR ÷ 4 · click calculator → Reset to Default)`
+                                : `Punch Formula: ${derived.punchFormulaText}`;
+                              return punchMod ? `${punchMod.title} · ${baseLabel}` : baseLabel;
+                            })()}
                           >
                             <div className="flex items-center gap-1 min-w-0">
                               <span className="truncate">
@@ -8381,11 +8431,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           </div>
                           <div
                             className="px-2 py-1 flex items-center justify-between bg-[var(--bg-well)] gap-1"
-                            title={
-                              kickMod
-                                ? `${kickMod.title} · Kick Formula: ${derived.kickFormulaText}`
-                                : `Kick Formula: ${derived.kickFormulaText}`
-                            }
+                            title={(() => {
+                              const baseLabel = character.kickFormula
+                                ? `Custom Kick Formula: ${derived.kickFormulaText} (Default: STR ÷ 3 · click calculator → Reset to Default)`
+                                : `Kick Formula: ${derived.kickFormulaText}`;
+                              return kickMod ? `${kickMod.title} · ${baseLabel}` : baseLabel;
+                            })()}
                           >
                             <div className="flex items-center gap-1 min-w-0">
                               <span className="truncate">
@@ -11677,14 +11728,19 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   const paidTotal = splitContribs
                     .filter((c) => c.applied)
                     .reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
-                  const myContrib = splitContribs.find(
+                  const myContribs = splitContribs.filter(
                     (c) =>
                       c.source !== 'party_credits' &&
                       c.amountCr > 0 &&
                       ((activeCarryCharId && c.charId === activeCarryCharId) ||
                         (user?.uid && c.uid === user.uid))
                   );
-                  const myUnpaidContrib = myContrib && !myContrib.applied ? myContrib : null;
+                  const myUnpaidContribs = myContribs.filter((c) => !c.applied);
+                  const myUnpaidTotalCr = myUnpaidContribs.reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+                  const myPaidTotalCr = myContribs
+                    .filter((c) => c.applied)
+                    .reduce((s, c) => s + (Number(c.amountCr) || 0), 0);
+                  const myAllPaid = myContribs.length > 0 && myUnpaidContribs.length === 0;
                   const rowBusy =
                     sharedGearBusyId === stash.id || (linkedSplit ? sharedGearBusyId === linkedSplit.id : false);
 
@@ -11727,7 +11783,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                 ? 'Split paid in full'
                                 : `Split paid ${paidTotal.toLocaleString()} / ${linkedSplit.totalCostCr.toLocaleString()} Cr`
                               : '',
-                            myContrib?.applied ? `Your share paid (${myContrib.amountCr.toLocaleString()} Cr)` : '',
+                            myAllPaid ? `Your share paid (${myPaidTotalCr.toLocaleString()} Cr)` : '',
                           ]
                             .filter(Boolean)
                             .join(' · ')}
@@ -11736,15 +11792,15 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
                       {!isSharedTab && user && (
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          {linkedSplit && myUnpaidContrib && (
+                          {linkedSplit && myUnpaidContribs.length > 0 && (
                             <button
                               type="button"
                               disabled={rowBusy}
-                              onClick={() => void handlePayMySharedItemShare(linkedSplit, myUnpaidContrib)}
+                              onClick={() => void handlePayMySharedItemShare(linkedSplit, myUnpaidContribs)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[var(--ok)] text-white hover:opacity-90 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                             >
                               <Check className="w-3 h-3" />
-                              <span>Pay My Share ({myUnpaidContrib.amountCr.toLocaleString()} Cr)</span>
+                              <span>Pay My Share ({myUnpaidTotalCr.toLocaleString()} Cr)</span>
                             </button>
                           )}
                           {myUnpaidManualMonthly && (
@@ -14640,162 +14696,15 @@ const EquipmentItemCard: React.FC<{
         </div>
       )}
 
-      {/* Funding Source + Dual Upfront & Monthly Upkeep + Editable Armor Soak/B.T. / Weapon DV / Shield Block row */}
+      {/* Funding Source (Goods / Bank / Loan Multi-Pool Split) + Monthly Upkeep + Food/Combat stats */}
       {!locked && (
-      <div className="pt-1 border-t border-[var(--border-line)] flex flex-wrap items-center gap-2 text-[11px]">
-        <label className="flex items-center gap-1">
-          <span className="text-[var(--ink-muted)]">Upfront:</span>
-          <select
-            value={item.chargeTo || 'free'}
-            onChange={(e) => {
-              const nextSrc = e.target.value as ChargeSource;
-              if (nextSrc === 'split') {
-                const half = Math.floor((Number(item.costCr) || 0) / 2);
-                onUpdate({
-                  chargeTo: 'split',
-                  splitGoodsCr: item.splitGoodsCr ?? half,
-                  splitBankCr: item.splitBankCr ?? Math.max(0, (Number(item.costCr) || 0) - half),
-                });
-              } else if (nextSrc === 'loan') {
-                const down = Math.max(0, Number(item.loanDownPaymentCr) || 0);
-                const estMonthly = item.monthlyCostCr || calcLoanMonthlyPayment(Math.max(0, item.costCr - down));
-                onUpdate({
-                  chargeTo: 'loan',
-                  loanDownPaymentCr: down,
-                  monthlyCostCr: estMonthly,
-                  chargeMonthlyTo: 'income',
-                });
-              } else {
-                onUpdate({ chargeTo: nextSrc });
-              }
-            }}
-            className="px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[11px]"
-          >
-            {Object.entries(CHARGE_SOURCE_LABELS).map(([k, lbl]) => (
-              <option key={k} value={k}>
-                {lbl}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-1">
-          <BufferedNumInput
-            value={item.costCr}
-            min={0}
-            fallback={0}
-            onChange={(v) => {
-              const nextCost = Math.max(0, v);
-              if (item.chargeTo === 'split') {
-                const curGoods = Math.min(nextCost, Math.max(0, Math.round(Number(item.splitGoodsCr ?? Math.floor(nextCost / 2)) || 0)));
-                onUpdate({ costCr: nextCost, splitGoodsCr: curGoods, splitBankCr: Math.max(0, nextCost - curGoods) });
-              } else {
-                onUpdate({ costCr: nextCost });
-              }
-            }}
-            className="w-16 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-          />
-          <span className="text-[var(--ink-muted)]">Cr</span>
-        </label>
-        {item.chargeTo === 'split' && (() => {
-          const sp = calcItemFundingSplit(item);
-          return (
-            <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-0.5 border border-[var(--accent)]/50 bg-[var(--accent-soft)]/40 text-[10.5px]">
-              <label className="flex items-center gap-1" title="Amount paid from Material Goods">
-                <span className="text-[var(--ink-muted)] font-semibold">Material:</span>
-                <BufferedNumInput
-                  value={sp.goodsCr}
-                  min={0}
-                  max={item.costCr}
-                  fallback={0}
-                  onChange={(v) => {
-                    const g = Math.max(0, Math.min(item.costCr, Math.round(v)));
-                    onUpdate({ splitGoodsCr: g, splitBankCr: Math.max(0, item.costCr - g) });
-                  }}
-                  className="w-16 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-                />
-              </label>
-              <label className="flex items-center gap-1" title="Amount paid from In the Bank">
-                <span className="text-[var(--ink-muted)] font-semibold">Bank:</span>
-                <BufferedNumInput
-                  value={sp.bankCr}
-                  min={0}
-                  max={item.costCr}
-                  fallback={0}
-                  onChange={(v) => {
-                    const b = Math.max(0, Math.min(item.costCr, Math.round(v)));
-                    onUpdate({ splitBankCr: b, splitGoodsCr: Math.max(0, item.costCr - b) });
-                  }}
-                  className="w-16 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  const half = Math.floor(item.costCr / 2);
-                  onUpdate({ splitGoodsCr: half, splitBankCr: Math.max(0, item.costCr - half) });
-                }}
-                className="px-1.5 py-0 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent)] font-semibold cursor-pointer hover:border-[var(--accent)]"
-                title="Split 50/50 between Material Goods and Bank"
-              >
-                50/50
-              </button>
-            </div>
-          );
-        })()}
-        {item.chargeTo === 'loan' && (() => {
-          const sp = calcItemFundingSplit(item);
-          return (
-            <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-0.5 border border-[var(--accent-sec)]/60 bg-[var(--accent-sec-soft)]/40 text-[10.5px]">
-              <label className="flex items-center gap-1" title="Upfront down payment deducted from Bank">
-                <span className="text-[var(--ink-muted)] font-semibold">Down (Bank):</span>
-                <BufferedNumInput
-                  value={item.loanDownPaymentCr ?? 0}
-                  min={0}
-                  max={item.costCr}
-                  fallback={0}
-                  onChange={(v) => onUpdate({ loanDownPaymentCr: Math.max(0, Math.min(item.costCr, Math.round(v))) })}
-                  className="w-16 px-1 py-0 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-                />
-              </label>
-              <span className="font-mono-num text-[var(--accent-sec)] font-semibold">
-                Financed: {sp.loanCr.toLocaleString()}Cr
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdate({
-                    monthlyCostCr: calcLoanMonthlyPayment(sp.loanCr),
-                    chargeMonthlyTo: 'income',
-                  })
-                }
-                title="Set CORPS p. 29 standard 2.5%/mo financing payment"
-                className="px-1.5 py-0 border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--accent-sec)] font-semibold cursor-pointer hover:border-[var(--accent-sec)]"
-              >
-                2.5%/mo
-              </button>
-            </div>
-          );
-        })()}
-        <label className="flex items-center gap-1" title="Recurring monthly upkeep (mortgage, insurance, rent, boarding, maintenance)">
-          <span className="text-[var(--ink-muted)]">Upkeep:</span>
-          <BufferedNumInput
-            value={item.monthlyCostCr ?? 0}
-            min={0}
-            fallback={0}
-            onChange={(v) => onUpdate({ monthlyCostCr: v })}
-            className="w-14 px-1 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] font-mono-num text-right"
-          />
-          <span className="text-[var(--ink-muted)]">/mo</span>
-        </label>
-        <label className="flex items-center gap-1 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={item.chargeMonthlyTo === 'income'}
-            onChange={(e) => onUpdate({ chargeMonthlyTo: e.target.checked ? 'income' : 'none' })}
-            className="accent-[var(--accent)]"
-          />
-          <span className="text-[var(--ink-muted)]">Deduct /mo</span>
-        </label>
+      <div className="space-y-1.5 text-[11px]">
+        <MultiPoolFundingBar
+          asset={item}
+          locked={locked}
+          onUpdate={(patch) => onUpdate(patch)}
+        />
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
         {/^food:/i.test(item.name) && (() => {
           const cleanName = item.name.replace(/\s*\[(Cheap|Luxury)\]\s*$/i, '').trim();
           const baseCr = /fixed at home/i.test(cleanName)
@@ -14930,6 +14839,7 @@ const EquipmentItemCard: React.FC<{
             </label>
           </>
         )}
+        </div>
       </div>
       )}
 

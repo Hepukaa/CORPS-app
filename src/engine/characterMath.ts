@@ -1419,12 +1419,16 @@ export interface CharEquipmentItem {
   massKg: number;
   costCr: number;
   chargeTo?: ChargeSource;
-  /** When chargeTo === 'split', portion charged to Material Goods (remainder charged to Bank unless splitBankCr set) */
+  /** When chargeTo === 'split', portion charged to Material Goods */
   splitGoodsCr?: number;
   /** When chargeTo === 'split', portion charged to In the Bank */
   splitBankCr?: number;
+  /** When chargeTo === 'split', portion financed via Loan (10× Cap) */
+  splitLoanCr?: number;
   /** When chargeTo === 'loan', optional upfront down payment deducted from In the Bank */
   loanDownPaymentCr?: number;
+  /** When chargeTo === 'loan', optional upfront down payment deducted from Material Goods */
+  loanDownGoodsCr?: number;
   monthlyCostCr?: number;
   chargeMonthlyTo?: 'none' | 'income';
   equipped: boolean;
@@ -1528,7 +1532,19 @@ export const VEHICLE_HIT_LOC_META: Array<{ key: VehicleHitLocKey; label: string;
   { key: 'accessory', label: 'Accessory / Turret', roll: '10', note: 'Mounted weapon, wheel/track or external pod' },
 ];
 
-export interface CharLinkedVehicle {
+export interface FundableAssetFields {
+  costCr?: number;
+  chargeTo?: ChargeSource;
+  splitGoodsCr?: number;
+  splitBankCr?: number;
+  splitLoanCr?: number;
+  loanDownPaymentCr?: number;
+  loanDownGoodsCr?: number;
+  monthlyCostCr?: number;
+  chargeMonthlyTo?: 'none' | 'income';
+}
+
+export interface CharLinkedVehicle extends FundableAssetFields {
   id: string;
   name: string;
   kind: 'vehicle' | 'mount' | 'drone';
@@ -2099,13 +2115,13 @@ export const CHARGE_SOURCE_LABELS: Record<ChargeSource, string> = {
   free: 'Not Charged (Owned)',
   goods: 'Charge: Material Goods',
   bank: 'Charge: In the Bank',
-  split: 'Split: Material + Bank',
+  split: 'Multi-Pool Split (Goods / Bank / Loan)',
   loan: 'Buy on Loan (10× Cap)',
   income: 'Charge: Monthly Income',
 };
 
-/** Resolve exact funding split across Goods, Bank, Income, and Loan for an equipment item */
-export function calcItemFundingSplit(it: CharEquipmentItem): {
+/** Resolve exact funding split across Goods, Bank, Income, and Loan for an equipment item or linked vehicle */
+export function calcItemFundingSplit(it: FundableAssetFields): {
   bankCr: number;
   goodsCr: number;
   incomeCr: number;
@@ -2117,19 +2133,31 @@ export function calcItemFundingSplit(it: CharEquipmentItem): {
   if (src === 'goods') return { bankCr: 0, goodsCr: cost, incomeCr: 0, loanCr: 0 };
   if (src === 'income') return { bankCr: 0, goodsCr: 0, incomeCr: cost, loanCr: 0 };
   if (src === 'split') {
+    const hasExplicitParts =
+      it.splitGoodsCr !== undefined || it.splitBankCr !== undefined || it.splitLoanCr !== undefined;
     const goodsPart = Math.max(
       0,
-      Math.min(cost, Math.round(Number(it.splitGoodsCr ?? Math.floor(cost / 2)) || 0))
+      Math.round(Number(it.splitGoodsCr ?? (hasExplicitParts ? 0 : Math.floor(cost / 2))) || 0)
     );
+    const loanPart = Math.max(0, Math.round(Number(it.splitLoanCr ?? 0) || 0));
     const bankPart =
       it.splitBankCr !== undefined
         ? Math.max(0, Math.round(Number(it.splitBankCr) || 0))
-        : Math.max(0, cost - goodsPart);
-    return { bankCr: bankPart, goodsCr: goodsPart, incomeCr: 0, loanCr: 0 };
+        : Math.max(0, cost - goodsPart - loanPart);
+    return { bankCr: bankPart, goodsCr: goodsPart, incomeCr: 0, loanCr: loanPart };
   }
   if (src === 'loan') {
-    const down = Math.max(0, Math.min(cost, Math.round(Number(it.loanDownPaymentCr) || 0)));
-    return { bankCr: down, goodsCr: 0, incomeCr: 0, loanCr: Math.max(0, cost - down) };
+    const downBank = Math.max(0, Math.min(cost, Math.round(Number(it.loanDownPaymentCr) || 0)));
+    const downGoods = Math.max(
+      0,
+      Math.min(Math.max(0, cost - downBank), Math.round(Number(it.loanDownGoodsCr) || 0))
+    );
+    return {
+      bankCr: downBank,
+      goodsCr: downGoods,
+      incomeCr: 0,
+      loanCr: Math.max(0, cost - downBank - downGoods),
+    };
   }
   return { bankCr: 0, goodsCr: 0, incomeCr: 0, loanCr: 0 };
 }
@@ -3258,8 +3286,10 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     equip.reduce((s, it) => s + calcItemTotalMassKg(it), 0),
     2
   );
+  const linkedVehicles = Array.isArray(ch.linkedVehicles) ? ch.linkedVehicles : [];
   const totalEquipmentCostCr = Math.round(
-    equip.reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0)
+    equip.reduce((s, it) => s + Math.max(0, Number(it.costCr) || 0), 0) +
+      linkedVehicles.reduce((s, v) => s + Math.max(0, Number(v.costCr) || 0), 0)
   );
 
   let chargedToBankCr = 0;
@@ -3268,6 +3298,13 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   let equipChargedToLoanCr = 0;
   for (const it of equip) {
     const sp = calcItemFundingSplit(it);
+    chargedToBankCr += sp.bankCr;
+    chargedToGoodsCr += sp.goodsCr;
+    chargedToIncomeCr += sp.incomeCr;
+    equipChargedToLoanCr += sp.loanCr;
+  }
+  for (const veh of linkedVehicles) {
+    const sp = calcItemFundingSplit(veh);
     chargedToBankCr += sp.bankCr;
     chargedToGoodsCr += sp.goodsCr;
     chargedToIncomeCr += sp.incomeCr;
@@ -3310,6 +3347,9 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
   const companionUpkeepCr = (ch.companions || [])
     .filter((c) => c.chargeMonthlyTo === 'income')
     .reduce((s, c) => s + Math.max(0, Number(c.monthlyUpkeepCr) || 0), 0);
+  const vehicleUpkeepCr = linkedVehicles
+    .filter((v) => v.chargeMonthlyTo === 'income')
+    .reduce((s, v) => s + Math.max(0, Number(v.monthlyCostCr) || 0), 0);
   const sharedPartyUpkeepCr = Math.max(
     0,
     Math.round(Number(carryAdjust?.extraMonthlyUpkeepCr) || 0)
@@ -3318,6 +3358,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     equip
       .filter((it) => it.chargeMonthlyTo === 'income')
       .reduce((s, it) => s + Math.max(0, Number(it.monthlyCostCr) || 0), 0) +
+      vehicleUpkeepCr +
       companionUpkeepCr +
       sharedPartyUpkeepCr
   );

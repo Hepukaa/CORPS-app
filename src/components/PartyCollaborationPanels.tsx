@@ -33,9 +33,11 @@ import {
   CHAR_ATTR_KEYS,
   CharEquipmentItem,
   CharJournalEntry,
+  CharLoanEntry,
   CorpsCharacter,
   calcCharacter,
   calcItemTotalMassKg,
+  calcLoanMonthlyPayment,
   savedBuildToEquipment,
 } from '../engine/characterMath';
 import { CORPS_CORE_ITEMS, coreItemToEquipment } from '../data/corpsCoreItems';
@@ -624,6 +626,7 @@ export const PartySplitPurchasePanel: React.FC<{
   prefillDraft?: SplitBillPrefillDraft | null;
   onClearPrefillDraft?: () => void;
   onApplyJournalEntry: (entry: CharJournalEntry) => void;
+  onAddLoanToActiveCharacter?: (loan: CharLoanEntry) => void;
   onDeliverItemToActiveCharacter: (item: CharEquipmentItem) => void;
   onLogActivity?: (summary: string, detail?: string) => void;
   onNotify: (msg: string) => void;
@@ -638,6 +641,7 @@ export const PartySplitPurchasePanel: React.FC<{
   prefillDraft,
   onClearPrefillDraft,
   onApplyJournalEntry,
+  onAddLoanToActiveCharacter,
   onDeliverItemToActiveCharacter,
   onLogActivity,
   onNotify,
@@ -661,12 +665,18 @@ export const PartySplitPurchasePanel: React.FC<{
 
   // Composer per-contributor inputs: keyed by member charId OR '__party_pool__'
   const [contribAmounts, setContribAmounts] = useState<Record<string, string>>({});
-  const [contribSources, setContribSources] = useState<Record<string, SplitFundingSource>>({});
+  const [contribSources, setContribSources] = useState<Record<string, SplitFundingSource | 'multi'>>({});
+  const [contribMulti, setContribMulti] = useState<
+    Record<string, { goods: string; bank: string; loan: string }>
+  >({});
 
   // Live per-bill pledge draft inputs for OPEN bills: [purchaseId][charId | '__party_pool__']
   const [openPledgeDrafts, setOpenPledgeDrafts] = useState<Record<string, Record<string, string>>>({});
   const [openSourceDrafts, setOpenSourceDrafts] = useState<
-    Record<string, Record<string, SplitFundingSource>>
+    Record<string, Record<string, SplitFundingSource | 'multi'>>
+  >({});
+  const [openMultiDrafts, setOpenMultiDrafts] = useState<
+    Record<string, Record<string, { goods: string; bank: string; loan: string }>>
   >({});
 
   // Apply incoming prefill draft from Group Vehicles or Party Stash
@@ -725,20 +735,58 @@ export const PartySplitPurchasePanel: React.FC<{
       });
     }
     for (const m of memberBalances) {
-      const amt = Math.max(0, Math.round(Number(contribAmounts[m.snap.id]) || 0));
-      if (amt > 0) {
-        list.push({
-          uid: m.snap.ownerId,
-          charId: m.snap.id,
-          charName: m.snap.name,
-          source: contribSources[m.snap.id] || 'bank',
-          amountCr: amt,
-          applied: false,
-        });
+      const src = contribSources[m.snap.id] || 'bank';
+      if (src === 'multi') {
+        const md = contribMulti[m.snap.id] || { goods: '', bank: '', loan: '' };
+        const g = Math.max(0, Math.round(Number(md.goods) || 0));
+        const b = Math.max(0, Math.round(Number(md.bank) || 0));
+        const l = Math.max(0, Math.round(Number(md.loan) || 0));
+        if (g > 0) {
+          list.push({
+            uid: m.snap.ownerId,
+            charId: m.snap.id,
+            charName: m.snap.name,
+            source: 'goods',
+            amountCr: g,
+            applied: false,
+          });
+        }
+        if (b > 0) {
+          list.push({
+            uid: m.snap.ownerId,
+            charId: m.snap.id,
+            charName: m.snap.name,
+            source: 'bank',
+            amountCr: b,
+            applied: false,
+          });
+        }
+        if (l > 0) {
+          list.push({
+            uid: m.snap.ownerId,
+            charId: m.snap.id,
+            charName: m.snap.name,
+            source: 'loan',
+            amountCr: l,
+            applied: false,
+          });
+        }
+      } else {
+        const amt = Math.max(0, Math.round(Number(contribAmounts[m.snap.id]) || 0));
+        if (amt > 0) {
+          list.push({
+            uid: m.snap.ownerId,
+            charId: m.snap.id,
+            charName: m.snap.name,
+            source: src,
+            amountCr: amt,
+            applied: false,
+          });
+        }
       }
     }
     return list;
-  }, [contribAmounts, contribSources, memberBalances]);
+  }, [contribAmounts, contribMulti, contribSources, memberBalances]);
 
   const totalAllocated = useMemo(
     () => builtContributions.reduce((s, c) => s + c.amountCr, 0),
@@ -956,6 +1004,30 @@ export const PartySplitPurchasePanel: React.FC<{
     };
   };
 
+  const applyContributionToSheet = (
+    purchaseName: string,
+    c: SplitContribution,
+    isRefund = false
+  ) => {
+    if (c.source === 'loan') {
+      if (!isRefund && onAddLoanToActiveCharacter) {
+        onAddLoanToActiveCharacter({
+          id: makeSafeId('loan'),
+          name: `Party Split: ${purchaseName}`,
+          lender: partyMeta.name || 'Party Split Financing',
+          loanType: 'goods',
+          principalCr: c.amountCr,
+          paidPrincipalCr: 0,
+          monthlyPaymentCr: calcLoanMonthlyPayment(c.amountCr),
+          deductFromIncome: true,
+          note: `Financed ${c.amountCr.toLocaleString()} Cr share in Party "${partyMeta.name}" (2.5%/mo standard CORPS terms).`,
+        });
+      }
+      return;
+    }
+    onApplyJournalEntry(makeDeductionJournalEntry(purchaseName, c, isRefund));
+  };
+
   /** Delivers a completed split purchase to Group Vehicles, Party Stash, or the active recipient character */
   const deliverSplitPurchaseItem = async (opts: {
     itemName: string;
@@ -1090,7 +1162,7 @@ export const PartySplitPurchasePanel: React.FC<{
             activeCharRecordId &&
             c.charId === activeCharRecordId
           ) {
-            onApplyJournalEntry(makeDeductionJournalEntry(itemName.trim(), c));
+            applyContributionToSheet(itemName.trim(), c);
             appliedMine = true;
             return { ...c, applied: true };
           }
@@ -1167,13 +1239,14 @@ export const PartySplitPurchasePanel: React.FC<{
     }
   };
 
-  /** Updates a single contributor's dedicated Cr pledge on an OPEN split bill */
+  /** Updates a single contributor's dedicated Cr pledge (single or multi-pool) on an OPEN split bill */
   const handleSaveMemberPledgeOnOpenBill = async (
     sp: PartySplitPurchase,
     targetKey: string, // charId OR '__party_pool__'
     amountCr: number,
     source: SplitFundingSource,
-    payNow: boolean
+    payNow: boolean,
+    multiPools?: { goods: number; bank: number; loan: number }
   ) => {
     if (!user || sp.status !== 'open') return;
     let list: SplitContribution[] = [];
@@ -1182,63 +1255,113 @@ export const PartySplitPurchasePanel: React.FC<{
     } catch {
       list = [];
     }
-    const cleanAmt = Math.max(0, Math.round(amountCr || 0));
-    const existingEntry = list.find((c) => c.charId === targetKey);
-    if (existingEntry?.applied && !payNow) {
+    const existingEntries = list.filter((c) => c.charId === targetKey);
+    if (existingEntries.some((e) => e.applied) && !payNow) {
       onNotify('This share is already marked Paid. Click "Refund / Edit" first to change it.');
       return;
     }
 
     let nextList = list.filter((c) => c.charId !== targetKey);
-    let createdEntry: SplitContribution | null = null;
+    const createdEntries: SplitContribution[] = [];
 
-    if (cleanAmt > 0) {
-      if (targetKey === '__party_pool__') {
-        createdEntry = {
-          uid: '__party_pool__',
-          charId: '__party_pool__',
-          charName: 'Party Credits Pool',
-          source: 'party_credits',
-          amountCr: cleanAmt,
-          applied: false,
-        };
-      } else {
-        const mem = memberBalances.find((m) => m.snap.id === targetKey);
-        if (!mem) return;
-        const canPaySelf = payNow && mem.snap.ownerId === user.uid;
-        createdEntry = {
+    if (multiPools && targetKey !== '__party_pool__') {
+      const mem = memberBalances.find((m) => m.snap.id === targetKey);
+      if (!mem) return;
+      const canPaySelf = payNow && mem.snap.ownerId === user.uid;
+      const g = Math.max(0, Math.round(multiPools.goods || 0));
+      const b = Math.max(0, Math.round(multiPools.bank || 0));
+      const l = Math.max(0, Math.round(multiPools.loan || 0));
+      if (g > 0) {
+        createdEntries.push({
           uid: mem.snap.ownerId,
           charId: mem.snap.id,
           charName: mem.snap.name,
-          source,
-          amountCr: cleanAmt,
+          source: 'goods',
+          amountCr: g,
           applied: canPaySelf,
-        };
+        });
       }
-      nextList = [...nextList, createdEntry];
+      if (b > 0) {
+        createdEntries.push({
+          uid: mem.snap.ownerId,
+          charId: mem.snap.id,
+          charName: mem.snap.name,
+          source: 'bank',
+          amountCr: b,
+          applied: canPaySelf,
+        });
+      }
+      if (l > 0) {
+        createdEntries.push({
+          uid: mem.snap.ownerId,
+          charId: mem.snap.id,
+          charName: mem.snap.name,
+          source: 'loan',
+          amountCr: l,
+          applied: canPaySelf,
+        });
+      }
+      nextList = [...nextList, ...createdEntries];
+    } else {
+      const cleanAmt = Math.max(0, Math.round(amountCr || 0));
+      if (cleanAmt > 0) {
+        if (targetKey === '__party_pool__') {
+          createdEntries.push({
+            uid: '__party_pool__',
+            charId: '__party_pool__',
+            charName: 'Party Credits Pool',
+            source: 'party_credits',
+            amountCr: cleanAmt,
+            applied: false,
+          });
+        } else {
+          const mem = memberBalances.find((m) => m.snap.id === targetKey);
+          if (!mem) return;
+          const canPaySelf = payNow && mem.snap.ownerId === user.uid;
+          createdEntries.push({
+            uid: mem.snap.ownerId,
+            charId: mem.snap.id,
+            charName: mem.snap.name,
+            source,
+            amountCr: cleanAmt,
+            applied: canPaySelf,
+          });
+        }
+        nextList = [...nextList, ...createdEntries];
+      }
     }
+
+    const totalCleanAmt = createdEntries.reduce((s, c) => s + c.amountCr, 0);
 
     setBusy(true);
     try {
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: nextList,
       });
-      if (createdEntry && createdEntry.applied && createdEntry.uid === user.uid) {
-        onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, createdEntry));
+      const paidMine = createdEntries.filter((c) => c.applied && c.uid === user.uid);
+      if (paidMine.length > 0) {
+        for (const c of paidMine) {
+          applyContributionToSheet(sp.itemName, c);
+        }
         onNotify(
-          `Paid your ${cleanAmt.toLocaleString()} Cr share for "${sp.itemName}" onto ${
-            activeCharacter.name || createdEntry.charName
-          }'s Wealth Journal!`
+          `Paid your ${totalCleanAmt.toLocaleString()} Cr share for "${sp.itemName}" onto ${
+            activeCharacter.name || paidMine[0].charName
+          }'s sheet!`
         );
-      } else if (cleanAmt === 0) {
+      } else if (totalCleanAmt === 0) {
         onNotify(`Cleared dedication on "${sp.itemName}".`);
       } else {
         onNotify(
-          `Dedicated ${cleanAmt.toLocaleString()} Cr toward "${sp.itemName}".`
+          `Dedicated ${totalCleanAmt.toLocaleString()} Cr toward "${sp.itemName}".`
         );
       }
       // Clear local draft for this key so live snapshot shows cleanly
       setOpenPledgeDrafts((prev) => {
+        const billMap = { ...(prev[sp.id] || {}) };
+        delete billMap[targetKey];
+        return { ...prev, [sp.id]: billMap };
+      });
+      setOpenMultiDrafts((prev) => {
         const billMap = { ...(prev[sp.id] || {}) };
         delete billMap[targetKey];
         return { ...prev, [sp.id]: billMap };
@@ -1250,9 +1373,11 @@ export const PartySplitPurchasePanel: React.FC<{
     }
   };
 
-  /** Refunds a player's already-paid share on an OPEN bill so they can edit or cancel it */
-  const handleRefundMyOpenShare = async (sp: PartySplitPurchase, entry: SplitContribution) => {
-    if (!user || sp.status !== 'open' || entry.uid !== user.uid || !entry.applied) return;
+  /** Refunds a player's already-paid share(s) on an OPEN bill so they can edit or cancel */
+  const handleRefundMyOpenShare = async (sp: PartySplitPurchase, entries: SplitContribution[]) => {
+    if (!user || sp.status !== 'open' || entries.length === 0) return;
+    const first = entries[0];
+    if (first.uid !== user.uid) return;
     let list: SplitContribution[] = [];
     try {
       list = JSON.parse(sp.contributionsJson || '[]') as SplitContribution[];
@@ -1260,18 +1385,28 @@ export const PartySplitPurchasePanel: React.FC<{
       return;
     }
     const nextList = list.map((c) =>
-      c.charId === entry.charId && c.source === entry.source ? { ...c, applied: false } : c
+      c.charId === first.charId ? { ...c, applied: false } : c
     );
     setBusy(true);
     try {
       await updatePartySplitPurchase(partyMeta.id, sp.id, {
         contributions: nextList,
       });
-      onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, entry, true));
+      let hadLoan = false;
+      let totalRefund = 0;
+      for (const e of entries) {
+        if (!e.applied) continue;
+        totalRefund += e.amountCr;
+        if (e.source === 'loan') {
+          hadLoan = true;
+        } else {
+          applyContributionToSheet(sp.itemName, e, true);
+        }
+      }
       onNotify(
-        `Refunded ${entry.amountCr.toLocaleString()} Cr to ${
-          activeCharacter.name || entry.charName
-        }'s Wealth Journal — you can now change your dedicated amount.`
+        `Unlocked ${totalRefund.toLocaleString()} Cr share on "${sp.itemName}".${
+          hadLoan ? ' Remove the financed Loan entry on your Loans panel if cancelling it.' : ''
+        }`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not refund share.');
@@ -1361,7 +1496,7 @@ export const PartySplitPurchasePanel: React.FC<{
         ? matchingActive
         : [mine[0]];
     for (const c of toApply) {
-      onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, c));
+      applyContributionToSheet(sp.itemName, c);
     }
 
     const updated = list.map((c) =>
@@ -1423,7 +1558,7 @@ export const PartySplitPurchasePanel: React.FC<{
           activeCharRecordId &&
           c.charId === activeCharRecordId
         ) {
-          onApplyJournalEntry(makeDeductionJournalEntry(sp.itemName, c));
+          applyContributionToSheet(sp.itemName, c);
           appliedMine = true;
           return { ...c, applied: true };
         }
@@ -1724,68 +1859,173 @@ export const PartySplitPurchasePanel: React.FC<{
           {/* Member Rows */}
           {memberBalances.map((m) => {
             const src = contribSources[m.snap.id] || 'bank';
-            const avail = src === 'goods' ? m.goods : src === 'income' ? m.income : m.bank;
-            const amt = Number(contribAmounts[m.snap.id]) || 0;
-            const overBudget = amt > avail;
+            const isMulti = src === 'multi';
+            const md = contribMulti[m.snap.id] || { goods: '', bank: '', loan: '' };
+            const mGoods = Math.max(0, Math.round(Number(md.goods) || 0));
+            const mBank = Math.max(0, Math.round(Number(md.bank) || 0));
+            const mLoan = Math.max(0, Math.round(Number(md.loan) || 0));
+            const avail =
+              src === 'goods'
+                ? m.goods
+                : src === 'income'
+                  ? m.income
+                  : src === 'loan'
+                    ? Number.POSITIVE_INFINITY
+                    : m.bank;
+            const amt = isMulti ? mGoods + mBank + mLoan : Number(contribAmounts[m.snap.id]) || 0;
+            const overBudget = isMulti
+              ? mGoods > m.goods || mBank > m.bank
+              : src !== 'loan' && amt > avail;
             return (
               <div
                 key={m.snap.id}
-                className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5"
+                className="border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1.5 space-y-1.5"
               >
-                <div className="col-span-2 sm:col-span-4 min-w-0">
-                  <div className="font-semibold truncate">{m.snap.name}</div>
-                  <div
-                    className={`text-[10px] font-mono-num ${
-                      overBudget ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    Avail: {avail.toLocaleString()} Cr
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center">
+                  <div className="col-span-2 sm:col-span-4 min-w-0">
+                    <div className="font-semibold truncate">{m.snap.name}</div>
+                    <div
+                      className={`text-[10px] font-mono-num ${
+                        overBudget ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {isMulti
+                        ? `Goods ${m.goods.toLocaleString()} · Bank ${m.bank.toLocaleString()}`
+                        : src === 'loan'
+                          ? `Loan (2.5%/mo = ${calcLoanMonthlyPayment(amt).toLocaleString()} Cr/mo)`
+                          : `Avail: ${avail.toLocaleString()} Cr`}
+                    </div>
+                  </div>
+                  <div className="col-span-1 sm:col-span-4 min-w-0">
+                    <select
+                      value={src}
+                      onChange={(e) => {
+                        const nextSrc = e.target.value as SplitFundingSource | 'multi';
+                        setContribSources((prev) => ({
+                          ...prev,
+                          [m.snap.id]: nextSrc,
+                        }));
+                        if (nextSrc === 'multi' && !contribMulti[m.snap.id]) {
+                          const cur = Number(contribAmounts[m.snap.id]) || 0;
+                          setContribMulti((prev) => ({
+                            ...prev,
+                            [m.snap.id]: { goods: '', bank: cur > 0 ? String(cur) : '', loan: '' },
+                          }));
+                        }
+                      }}
+                      className="w-full px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                    >
+                      <option value="bank">Bank ({m.bank.toLocaleString()})</option>
+                      <option value="goods">Material Goods ({m.goods.toLocaleString()})</option>
+                      <option value="loan">Loan (2.5%/mo)</option>
+                      <option value="income">Monthly Income ({m.income.toLocaleString()})</option>
+                      <option value="multi">Multi-Pool (Goods + Bank + Loan)</option>
+                    </select>
+                  </div>
+                  <div className="col-span-1 sm:col-span-4 flex items-center gap-1">
+                    {!isMulti ? (
+                      <>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={contribAmounts[m.snap.id] || ''}
+                          onChange={(e) =>
+                            setContribAmounts((prev) => ({ ...prev, [m.snap.id]: e.target.value }))
+                          }
+                          placeholder="0 Cr"
+                          className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                        />
+                        {remainingCr > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cur = Math.max(0, Math.round(Number(contribAmounts[m.snap.id]) || 0));
+                              setContribAmounts((prev) => ({
+                                ...prev,
+                                [m.snap.id]: String(cur + remainingCr),
+                              }));
+                            }}
+                            title="Fill remaining balance"
+                            className="px-1.5 py-1 text-[9.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+                          >
+                            +Rem
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <div className="w-full flex items-center justify-end gap-1.5 text-[11px] font-mono-num">
+                        <span className="font-semibold">{amt.toLocaleString()} Cr</span>
+                        {remainingCr > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setContribMulti((prev) => ({
+                                ...prev,
+                                [m.snap.id]: { ...md, loan: String(mLoan + remainingCr) },
+                              }))
+                            }
+                            title="Put remaining balance on Loan"
+                            className="px-1.5 py-1 text-[9.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+                          >
+                            +Rem→Loan
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
-                <div className="col-span-1 sm:col-span-4 min-w-0">
-                  <select
-                    value={src}
-                    onChange={(e) =>
-                      setContribSources((prev) => ({
-                        ...prev,
-                        [m.snap.id]: e.target.value as SplitFundingSource,
-                      }))
-                    }
-                    className="w-full px-1.5 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="bank">Bank ({m.bank.toLocaleString()})</option>
-                    <option value="goods">Material Goods ({m.goods.toLocaleString()})</option>
-                    <option value="income">Monthly Income ({m.income.toLocaleString()})</option>
-                  </select>
-                </div>
-                <div className="col-span-1 sm:col-span-4 flex items-center gap-1">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={contribAmounts[m.snap.id] || ''}
-                    onChange={(e) =>
-                      setContribAmounts((prev) => ({ ...prev, [m.snap.id]: e.target.value }))
-                    }
-                    placeholder="0 Cr"
-                    className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
-                  />
-                  {remainingCr > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const cur = Math.max(0, Math.round(Number(contribAmounts[m.snap.id]) || 0));
-                        setContribAmounts((prev) => ({
-                          ...prev,
-                          [m.snap.id]: String(cur + remainingCr),
-                        }));
-                      }}
-                      title="Fill remaining balance"
-                      className="px-1.5 py-1 text-[9.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer shrink-0"
-                    >
-                      +Rem
-                    </button>
-                  )}
-                </div>
+                {isMulti && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-dashed border-[var(--border-line)] text-[10.5px] font-mono-num">
+                    <label className="flex items-center gap-1">
+                      <span className="text-[var(--ink-muted)] shrink-0">Goods</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={md.goods}
+                        onChange={(e) =>
+                          setContribMulti((prev) => ({
+                            ...prev,
+                            [m.snap.id]: { ...md, goods: e.target.value },
+                          }))
+                        }
+                        placeholder="0"
+                        className="w-full px-1.5 py-0.5 text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <span className="text-[var(--ink-muted)] shrink-0">Bank</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={md.bank}
+                        onChange={(e) =>
+                          setContribMulti((prev) => ({
+                            ...prev,
+                            [m.snap.id]: { ...md, bank: e.target.value },
+                          }))
+                        }
+                        placeholder="0"
+                        className="w-full px-1.5 py-0.5 text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <span className="text-[var(--ink-muted)] shrink-0">Loan</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={md.loan}
+                        onChange={(e) =>
+                          setContribMulti((prev) => ({
+                            ...prev,
+                            [m.snap.id]: { ...md, loan: e.target.value },
+                          }))
+                        }
+                        placeholder="0"
+                        className="w-full px-1.5 py-0.5 text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -2071,27 +2311,69 @@ export const PartySplitPurchasePanel: React.FC<{
 
                     {/* Each Party Member Row */}
                     {memberBalances.map((m) => {
-                      const existingC = contribs.find((c) => c.charId === m.snap.id);
+                      const existingEntries = contribs.filter((c) => c.charId === m.snap.id);
+                      const existingTotal = existingEntries.reduce((s, c) => s + c.amountCr, 0);
                       const isMine = m.snap.ownerId === user.uid;
                       const canEditRow = isMine || isOwnerOrCreator;
-                      const isLockedPaid = Boolean(existingC?.applied);
-                      const src: SplitFundingSource =
-                        openSourceDrafts[sp.id]?.[m.snap.id] || existingC?.source || 'bank';
+                      const isLockedPaid =
+                        existingEntries.length > 0 && existingEntries.every((c) => c.applied);
+                      const src: SplitFundingSource | 'multi' =
+                        openSourceDrafts[sp.id]?.[m.snap.id] ||
+                        (existingEntries.length > 1
+                          ? 'multi'
+                          : existingEntries[0]?.source || 'bank');
+                      const isMulti = src === 'multi';
+                      const savedMulti = {
+                        goods: (() => {
+                          const v = existingEntries
+                            .filter((c) => c.source === 'goods')
+                            .reduce((s, c) => s + c.amountCr, 0);
+                          return v > 0 ? String(v) : '';
+                        })(),
+                        bank: (() => {
+                          const v = existingEntries
+                            .filter((c) => c.source === 'bank')
+                            .reduce((s, c) => s + c.amountCr, 0);
+                          return v > 0 ? String(v) : '';
+                        })(),
+                        loan: (() => {
+                          const v = existingEntries
+                            .filter((c) => c.source === 'loan')
+                            .reduce((s, c) => s + c.amountCr, 0);
+                          return v > 0 ? String(v) : '';
+                        })(),
+                      };
+                      const md = openMultiDrafts[sp.id]?.[m.snap.id] || savedMulti;
+                      const mGoods = Math.max(0, Math.round(Number(md.goods) || 0));
+                      const mBank = Math.max(0, Math.round(Number(md.bank) || 0));
+                      const mLoan = Math.max(0, Math.round(Number(md.loan) || 0));
+                      const mMultiTotal = mGoods + mBank + mLoan;
+
                       const avail =
-                        src === 'goods' ? m.goods : src === 'income' ? m.income : m.bank;
+                        src === 'goods'
+                          ? m.goods
+                          : src === 'income'
+                            ? m.income
+                            : src === 'loan'
+                              ? Number.POSITIVE_INFINITY
+                              : m.bank;
                       const draftVal =
                         openPledgeDrafts[sp.id]?.[m.snap.id] !== undefined
                           ? openPledgeDrafts[sp.id][m.snap.id]
-                          : existingC
-                            ? String(existingC.amountCr)
+                          : existingTotal > 0
+                            ? String(existingTotal)
                             : '';
-                      const numericDraft = Math.max(0, Math.round(Number(draftVal) || 0));
-                      const overBudget = numericDraft > avail;
+                      const numericDraft = isMulti
+                        ? mMultiTotal
+                        : Math.max(0, Math.round(Number(draftVal) || 0));
+                      const overBudget = isMulti
+                        ? mGoods > m.goods || mBank > m.bank
+                        : src !== 'loan' && numericDraft > avail;
 
                       return (
                         <div
                           key={m.snap.id}
-                          className={`grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center border px-2 py-1.5 text-[11px] ${
+                          className={`border px-2 py-1.5 text-[11px] space-y-1.5 ${
                             isLockedPaid
                               ? 'border-[var(--ok)]/50 bg-[var(--ok)]/5'
                               : isMine
@@ -2099,120 +2381,134 @@ export const PartySplitPurchasePanel: React.FC<{
                                 : 'border-[var(--border-line)] bg-[var(--bg-surface)]'
                           }`}
                         >
-                          <div className="col-span-2 sm:col-span-3 min-w-0">
-                            <div className="font-semibold truncate flex items-center gap-1">
-                              <span className="truncate">{m.snap.name}</span>
-                              {isMine && (
-                                <span className="text-[9px] px-1 border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
-                                  YOU
-                                </span>
+                          <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center">
+                            <div className="col-span-2 sm:col-span-3 min-w-0">
+                              <div className="font-semibold truncate flex items-center gap-1">
+                                <span className="truncate">{m.snap.name}</span>
+                                {isMine && (
+                                  <span className="text-[9px] px-1 border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                                    YOU
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={`text-[10px] font-mono-num ${
+                                  overBudget ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {isMulti
+                                  ? `Goods ${m.goods.toLocaleString()} · Bank ${m.bank.toLocaleString()}`
+                                  : src === 'loan'
+                                    ? `Loan (${calcLoanMonthlyPayment(numericDraft).toLocaleString()} Cr/mo)`
+                                    : `Avail: ${avail.toLocaleString()} Cr`}
+                              </div>
+                            </div>
+
+                            <div className="col-span-1 sm:col-span-3 min-w-0">
+                              <select
+                                disabled={!canEditRow || isLockedPaid}
+                                value={src}
+                                onChange={(e) => {
+                                  const nextSrc = e.target.value as SplitFundingSource | 'multi';
+                                  setOpenSourceDrafts((prev) => ({
+                                    ...prev,
+                                    [sp.id]: {
+                                      ...(prev[sp.id] || {}),
+                                      [m.snap.id]: nextSrc,
+                                    },
+                                  }));
+                                  if (nextSrc === 'multi' && !openMultiDrafts[sp.id]?.[m.snap.id]) {
+                                    setOpenMultiDrafts((prev) => ({
+                                      ...prev,
+                                      [sp.id]: {
+                                        ...(prev[sp.id] || {}),
+                                        [m.snap.id]: {
+                                          goods: savedMulti.goods,
+                                          bank:
+                                            savedMulti.bank ||
+                                            (numericDraft > 0 && !savedMulti.goods && !savedMulti.loan
+                                              ? String(numericDraft)
+                                              : ''),
+                                          loan: savedMulti.loan,
+                                        },
+                                      },
+                                    }));
+                                  }
+                                }}
+                                className="w-full px-1.5 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] disabled:opacity-60"
+                              >
+                                <option value="bank">Bank ({m.bank.toLocaleString()})</option>
+                                <option value="goods">Goods ({m.goods.toLocaleString()})</option>
+                                <option value="loan">Loan (2.5%/mo)</option>
+                                <option value="income">Income ({m.income.toLocaleString()})</option>
+                                <option value="multi">Multi-Pool (G+B+L)</option>
+                              </select>
+                            </div>
+
+                            <div className="col-span-1 sm:col-span-2">
+                              {!isMulti ? (
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  disabled={!canEditRow || isLockedPaid}
+                                  value={draftVal}
+                                  onChange={(e) =>
+                                    setOpenPledgeDrafts((prev) => ({
+                                      ...prev,
+                                      [sp.id]: { ...(prev[sp.id] || {}), [m.snap.id]: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="0 Cr"
+                                  className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)] disabled:opacity-60"
+                                />
+                              ) : (
+                                <div className="text-right font-mono-num font-semibold text-xs">
+                                  {mMultiTotal.toLocaleString()} Cr
+                                </div>
                               )}
                             </div>
-                            <div
-                              className={`text-[10px] font-mono-num ${
-                                overBudget ? 'text-[var(--danger)] font-bold' : 'text-[var(--ink-muted)]'
-                              }`}
-                            >
-                              Avail: {avail.toLocaleString()} Cr
-                            </div>
-                          </div>
 
-                          <div className="col-span-1 sm:col-span-3 min-w-0">
-                            <select
-                              disabled={!canEditRow || isLockedPaid}
-                              value={src}
-                              onChange={(e) =>
-                                setOpenSourceDrafts((prev) => ({
-                                  ...prev,
-                                  [sp.id]: {
-                                    ...(prev[sp.id] || {}),
-                                    [m.snap.id]: e.target.value as SplitFundingSource,
-                                  },
-                                }))
-                              }
-                              className="w-full px-1.5 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-canvas)] disabled:opacity-60"
-                            >
-                              <option value="bank">Bank ({m.bank.toLocaleString()})</option>
-                              <option value="goods">Goods ({m.goods.toLocaleString()})</option>
-                              <option value="income">Income ({m.income.toLocaleString()})</option>
-                            </select>
-                          </div>
-
-                          <div className="col-span-1 sm:col-span-2">
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              disabled={!canEditRow || isLockedPaid}
-                              value={draftVal}
-                              onChange={(e) =>
-                                setOpenPledgeDrafts((prev) => ({
-                                  ...prev,
-                                  [sp.id]: { ...(prev[sp.id] || {}), [m.snap.id]: e.target.value },
-                                }))
-                              }
-                              placeholder="0 Cr"
-                              className="w-full px-2 py-1 text-xs font-mono-num text-right border border-[var(--border-line)] bg-[var(--bg-canvas)] disabled:opacity-60"
-                            />
-                          </div>
-
-                          <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center justify-end gap-1">
-                            {isLockedPaid ? (
-                              <>
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-[var(--ok)]">
-                                  <Check className="w-3 h-3" /> Paid{' '}
-                                  {existingC?.amountCr.toLocaleString()} Cr
-                                </span>
-                                {isMine && existingC && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => void handleRefundMyOpenShare(sp, existingC)}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--warn)] text-[var(--ink-muted)] cursor-pointer"
-                                    title="Refund onto your sheet to change your amount"
-                                  >
-                                    <Undo2 className="w-2.5 h-2.5" /> Refund
-                                  </button>
-                                )}
-                              </>
-                            ) : canEditRow ? (
-                              <>
-                                {billRemaining > 0 && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => {
-                                      const cur = existingC?.amountCr || 0;
-                                      setOpenPledgeDrafts((prev) => ({
-                                        ...prev,
-                                        [sp.id]: {
-                                          ...(prev[sp.id] || {}),
-                                          [m.snap.id]: String(cur + billRemaining),
-                                        },
-                                      }));
-                                    }}
-                                    title="Fill remaining needed Cr"
-                                    className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
-                                  >
-                                    +Rem
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void handleSaveMemberPledgeOnOpenBill(
-                                      sp,
-                                      m.snap.id,
-                                      numericDraft,
-                                      src,
-                                      false
-                                    )
-                                  }
-                                  className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
-                                >
-                                  Dedicate
-                                </button>
-                                {isMine && numericDraft > 0 && (
+                            <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center justify-end gap-1">
+                              {isLockedPaid ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-[var(--ok)]">
+                                    <Check className="w-3 h-3" /> Paid{' '}
+                                    {existingTotal.toLocaleString()} Cr
+                                  </span>
+                                  {isMine && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleRefundMyOpenShare(sp, existingEntries)}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--warn)] text-[var(--ink-muted)] cursor-pointer"
+                                      title="Refund onto your sheet to change your amount"
+                                    >
+                                      <Undo2 className="w-2.5 h-2.5" /> Refund
+                                    </button>
+                                  )}
+                                </>
+                              ) : canEditRow ? (
+                                <>
+                                  {billRemaining > 0 && !isMulti && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        const cur = existingTotal || 0;
+                                        setOpenPledgeDrafts((prev) => ({
+                                          ...prev,
+                                          [sp.id]: {
+                                            ...(prev[sp.id] || {}),
+                                            [m.snap.id]: String(cur + billRemaining),
+                                          },
+                                        }));
+                                      }}
+                                      title="Fill remaining needed Cr"
+                                      className="px-1.5 py-1 text-[10px] border border-[var(--border-line)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] cursor-pointer"
+                                    >
+                                      +Rem
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     disabled={busy}
@@ -2221,23 +2517,105 @@ export const PartySplitPurchasePanel: React.FC<{
                                         sp,
                                         m.snap.id,
                                         numericDraft,
-                                        src,
-                                        true
+                                        isMulti ? 'bank' : (src as SplitFundingSource),
+                                        false,
+                                        isMulti ? { goods: mGoods, bank: mBank, loan: mLoan } : undefined
                                       )
                                     }
-                                    title="Deduct this amount from your active character sheet right now"
-                                    className="px-2 py-1 text-[10px] font-semibold bg-[var(--ok)] text-white cursor-pointer"
+                                    className="px-2 py-1 text-[10px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
                                   >
-                                    Pay Now
+                                    Dedicate
                                   </button>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
-                                {existingC ? `${existingC.amountCr.toLocaleString()} Cr pledged` : '—'}
-                              </span>
-                            )}
+                                  {isMine && numericDraft > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleSaveMemberPledgeOnOpenBill(
+                                          sp,
+                                          m.snap.id,
+                                          numericDraft,
+                                          isMulti ? 'bank' : (src as SplitFundingSource),
+                                          true,
+                                          isMulti ? { goods: mGoods, bank: mBank, loan: mLoan } : undefined
+                                        )
+                                      }
+                                      title="Deduct this amount from your active character sheet right now"
+                                      className="px-2 py-1 text-[10px] font-semibold bg-[var(--ok)] text-white cursor-pointer"
+                                    >
+                                      Pay Now
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
+                                  {existingTotal > 0 ? `${existingTotal.toLocaleString()} Cr pledged` : '—'}
+                                </span>
+                              )}
+                            </div>
                           </div>
+
+                          {!isLockedPaid && isMulti && canEditRow && (
+                            <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-dashed border-[var(--border-line)] text-[10.5px] font-mono-num">
+                              <label className="flex items-center gap-1">
+                                <span className="text-[var(--ink-muted)] shrink-0">Goods</span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={md.goods}
+                                  onChange={(e) =>
+                                    setOpenMultiDrafts((prev) => ({
+                                      ...prev,
+                                      [sp.id]: {
+                                        ...(prev[sp.id] || {}),
+                                        [m.snap.id]: { ...md, goods: e.target.value },
+                                      },
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  className="w-full px-1.5 py-0.5 text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1">
+                                <span className="text-[var(--ink-muted)] shrink-0">Bank</span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={md.bank}
+                                  onChange={(e) =>
+                                    setOpenMultiDrafts((prev) => ({
+                                      ...prev,
+                                      [sp.id]: {
+                                        ...(prev[sp.id] || {}),
+                                        [m.snap.id]: { ...md, bank: e.target.value },
+                                      },
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  className="w-full px-1.5 py-0.5 text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1">
+                                <span className="text-[var(--ink-muted)] shrink-0">Loan</span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={md.loan}
+                                  onChange={(e) =>
+                                    setOpenMultiDrafts((prev) => ({
+                                      ...prev,
+                                      [sp.id]: {
+                                        ...(prev[sp.id] || {}),
+                                        [m.snap.id]: { ...md, loan: e.target.value },
+                                      },
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  className="w-full px-1.5 py-0.5 text-right border border-[var(--border-line)] bg-[var(--bg-canvas)]"
+                                />
+                              </label>
+                            </div>
+                          )}
                         </div>
                       );
                     })}

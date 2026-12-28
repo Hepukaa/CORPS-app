@@ -111,6 +111,7 @@ import {
 import {
   CharCompanion,
   CharEquipmentItem,
+  CharLoanEntry,
   CharPhoto,
   CharPowerEntry,
   CorpsCharacter,
@@ -979,6 +980,7 @@ function WorkbenchApp() {
       return null;
     }
   });
+  const [deletedPartyCodes, setDeletedPartyCodes] = useState<string[]>([]);
   const [shareCharModalOpen, setShareCharModalOpen] = useState(false);
   const [shareCharModalScope, setShareCharModalScope] = useState<CharShareScope | undefined>(undefined);
   const [shareCharModalFolder, setShareCharModalFolder] = useState<string | undefined>(undefined);
@@ -2512,33 +2514,44 @@ function WorkbenchApp() {
     [allSubscriptions]
   );
   const joinedPartyCodes = useMemo(() => {
+    const deletedSet = new Set(deletedPartyCodes);
     const set = new Set<string>();
-    for (const p of myParties) set.add(p.id);
-    for (const s of allSubscriptions) {
-      if (s.kind === 'party') set.add(s.code);
+    for (const p of myParties) {
+      if (!deletedSet.has(p.id)) set.add(p.id);
     }
-    if (activePartyCode) set.add(activePartyCode);
+    for (const s of allSubscriptions) {
+      if (s.kind === 'party' && !deletedSet.has(s.code)) set.add(s.code);
+    }
+    if (activePartyCode && !deletedSet.has(activePartyCode)) set.add(activePartyCode);
     return Array.from(set);
-  }, [myParties, allSubscriptions, activePartyCode]);
+  }, [myParties, allSubscriptions, activePartyCode, deletedPartyCodes]);
 
   const availableParties = useMemo(() => {
+    const deletedSet = new Set(deletedPartyCodes);
     const map = new Map<string, { code: string; name: string }>();
     for (const p of myParties) {
-      map.set(p.id, { code: p.id, name: p.name || p.id });
+      if (!deletedSet.has(p.id)) {
+        map.set(p.id, {
+          code: p.id,
+          name: p.campaignName ? `${p.campaignName} · ${p.name}` : p.name || p.id,
+        });
+      }
     }
     for (const s of allSubscriptions) {
-      if (s.kind === 'party' && !map.has(s.code)) {
+      if (s.kind === 'party' && !deletedSet.has(s.code) && !map.has(s.code)) {
         map.set(s.code, { code: s.code, name: s.title || s.code });
       }
     }
-    if (activePartyCode && !map.has(activePartyCode)) {
+    if (activePartyCode && !deletedSet.has(activePartyCode) && !map.has(activePartyCode)) {
       map.set(activePartyCode, {
         code: activePartyCode,
-        name: activePartyMeta?.name || activePartyName || activePartyCode,
+        name: activePartyMeta?.campaignName
+          ? `${activePartyMeta.campaignName} · ${activePartyMeta.name}`
+          : activePartyMeta?.name || activePartyName || activePartyCode,
       });
     }
     return Array.from(map.values());
-  }, [myParties, allSubscriptions, activePartyCode, activePartyMeta?.name, activePartyName]);
+  }, [myParties, allSubscriptions, activePartyCode, activePartyMeta?.name, activePartyMeta?.campaignName, activePartyName, deletedPartyCodes]);
 
   // Real-time Profile, Friend Requests, Blocked Users, and Direct Party Invites subscriptions
   useEffect(() => {
@@ -3628,11 +3641,31 @@ function WorkbenchApp() {
     partyChatHydratedRef.current = false;
     actionReqsHydratedRef.current = false;
 
+    const hadHydratedPartyRef = { current: false };
+    const lastKnownPartyNameRef = { current: activePartyName || activePartyCode };
+
     const unsubParty = subscribeToParty(
       activePartyCode,
       (meta) => {
+        if (!meta) {
+          // Party was deleted by host or no longer exists: immediately un-sync characters, shared gear, carries & hosting state
+          const deletedName = lastKnownPartyNameRef.current;
+          const wasHydrated = hadHydratedPartyRef.current;
+          handlePartyDeletedRef.current(activePartyCode, {
+            remoteDeleted: wasHydrated,
+            deletedName,
+          });
+          return;
+        }
+        hadHydratedPartyRef.current = true;
+        lastKnownPartyNameRef.current = meta.name || activePartyCode;
         setActivePartyMeta(meta);
-        setActivePartyName(meta?.name || activePartyCode);
+        setActivePartyName(meta.name || activePartyCode);
+        setMyParties((prev) =>
+          prev.some((p) => p.id === meta.id)
+            ? prev.map((p) => (p.id === meta.id ? meta : p))
+            : prev
+        );
       },
       (members) => setActivePartyMembers(members),
       (stash) => setActivePartyStash(stash),
@@ -6493,6 +6526,111 @@ function WorkbenchApp() {
     }
   };
 
+  const handlePartyUpdated = (updated: PartyCollection) => {
+    setMyParties((prev) =>
+      prev.some((p) => p.id === updated.id)
+        ? prev.map((p) => (p.id === updated.id ? updated : p))
+        : prev
+    );
+    if (activePartyCode === updated.id) {
+      setActivePartyMeta(updated);
+      setActivePartyName(updated.name || updated.id);
+    }
+    const matchingSub = allSubscriptions.find((s) => s.kind === 'party' && s.code === updated.id);
+    if (matchingSub) {
+      const nextTitle = updated.campaignName
+        ? `${updated.campaignName} · ${updated.name}`
+        : updated.name;
+      if (matchingSub.title !== nextTitle) {
+        void saveUserSubscription(user?.uid || null, {
+          kind: 'party',
+          code: updated.id,
+          title: nextTitle,
+          ownerName: updated.ownerName,
+        })
+          .then(() => setLocalSubscriptions(loadLocalSubscriptions()))
+          .catch(() => {});
+      }
+    }
+  };
+
+  const handlePartyDeleted = (
+    code: string,
+    opts?: { remoteDeleted?: boolean; deletedName?: string }
+  ) => {
+    if (!code) return;
+    setDeletedPartyCodes((prev) => (prev.includes(code) ? prev : [...prev, code]));
+    setMyParties((prev) => prev.filter((p) => p.id !== code));
+    setCharLinkedPartyCodes((prev) => prev.filter((c) => c !== code));
+
+    // Close any open shared character tabs sourced from the deleted party
+    setCharTabs((prevTabs) => {
+      const remaining = prevTabs.filter(
+        (t) => !(t.kind === 'shared' && t.shareSource?.sourceType === 'party' && t.shareSource.code === code)
+      );
+      if (remaining.length === prevTabs.length) return prevTabs;
+      const safeNext = remaining.length > 0 ? remaining : prevTabs.filter((t) => t.kind === 'own');
+      if (safeNext.length > 0 && !safeNext.some((t) => t.tabId === activeCharTabId)) {
+        setActiveCharTabId(safeNext[0].tabId);
+      }
+      return safeNext.length > 0 ? safeNext : prevTabs;
+    });
+
+    // Remove matching pinned party bookmark from local & cloud subscriptions so deleted party never resurrects
+    const matchingSubs = allSubscriptions.filter((s) => s.kind === 'party' && s.code === code);
+    if (matchingSubs.length > 0) {
+      setCloudSubscriptions((prev) => prev.filter((s) => !(s.kind === 'party' && s.code === code)));
+      for (const sub of matchingSubs) {
+        void removeUserSubscription(user?.uid || null, sub.id)
+          .then(() => setLocalSubscriptions(loadLocalSubscriptions()))
+          .catch(() => {});
+      }
+    }
+
+    // Clear active party hosting & live projections immediately (shared gear, carries, splits, combat, rules, chat)
+    if (activePartyCode === code) {
+      setActivePartyCode(null);
+      setActivePartyMeta(null);
+      setActivePartyName('');
+      setActivePartyMembers([]);
+      setActivePartyPresence([]);
+      setActivePartyCarries([]);
+      setActivePartyStash([]);
+      setActivePartySplitPurchases([]);
+      setActivePartyChatMessages([]);
+      setActivePartyActionRequests([]);
+      setActivePartyActivityLogs([]);
+      setActivePartyCombatState(null);
+      setActivePartyHandouts([]);
+      setPartySkillTrees([]);
+      setPartyCulturalLimits([]);
+      setPartyDutyPackages([]);
+      setPartyChatUnreadCount(0);
+      setPartyMentionUnreadCount(0);
+      try {
+        if (localStorage.getItem('corps_active_party_code_v1') === code) {
+          localStorage.removeItem('corps_active_party_code_v1');
+        }
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('party') === code) {
+          url.searchParams.delete('party');
+          window.history.replaceState({}, '', url.toString());
+        }
+      } catch {
+        // ignore storage/history errors
+      }
+    }
+
+    if (opts?.remoteDeleted) {
+      showToast(
+        `Party "${opts.deletedName || code}" was deleted by the host. Linked characters and shared gear have been un-synced.`
+      );
+    }
+  };
+
+  const handlePartyDeletedRef = useRef(handlePartyDeleted);
+  handlePartyDeletedRef.current = handlePartyDeleted;
+
   // Live Character & Character-Folder Sharing handlers
   const handleCreateCharShare = async (opts: {
     ownerName: string;
@@ -8241,11 +8379,11 @@ function WorkbenchApp() {
             }}
             onSaveSubscription={handleSaveSubscription}
             onRemoveSubscription={handleRemoveSubscription}
-            onPartyCreated={(party) => setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)])}
-            onPartyDeleted={(code) => {
-              setMyParties((prev) => prev.filter((p) => p.id !== code));
-              if (activePartyCode === code) setActivePartyCode(null);
+            onPartyCreated={(party) => {
+              setDeletedPartyCodes((prev) => prev.filter((c) => c !== party.id));
+              setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)]);
             }}
+            onPartyDeleted={(code) => handlePartyDeleted(code)}
             onOpenShareCharacterModal={(opts) => {
               setShareCharModalScope(opts?.scope);
               setShareCharModalFolder(opts?.folder);
@@ -8680,13 +8818,12 @@ function WorkbenchApp() {
             }}
             onSaveSubscription={handleSaveSubscription}
             onRemoveSubscription={handleRemoveSubscription}
-            onPartyCreated={(party) =>
-              setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)])
-            }
-            onPartyDeleted={(code) => {
-              setMyParties((prev) => prev.filter((p) => p.id !== code));
-              if (activePartyCode === code) setActivePartyCode(null);
+            onPartyCreated={(party) => {
+              setDeletedPartyCodes((prev) => prev.filter((c) => c !== party.id));
+              setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)]);
             }}
+            onPartyUpdated={handlePartyUpdated}
+            onPartyDeleted={(code) => handlePartyDeleted(code)}
             onToggleCampaignActive={handleToggleCampaignActive}
             onClaimItemToActiveCharacter={(item) => {
               if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
@@ -8736,6 +8873,17 @@ function WorkbenchApp() {
                 journal: [entry, ...(prev.journal || [])],
               }));
               showToast(`Logged journal entry: ${entry.title}`);
+            }}
+            onAddLoanToActiveCharacter={(loan: CharLoanEntry) => {
+              if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                return;
+              }
+              setCharacter((prev) => ({
+                ...prev,
+                loans: [loan, ...(prev.loans || [])],
+              }));
+              showToast(`Added loan (${loan.principalCr.toLocaleString()} Cr): ${loan.lender}`);
             }}
             onApplySpaceTimeWalletTx={(tx: STWalletTx) => {
               setSpaceTimeChar((prev) => ({
@@ -9653,13 +9801,12 @@ function WorkbenchApp() {
               }}
               onSaveSubscription={handleSaveSubscription}
               onRemoveSubscription={handleRemoveSubscription}
-              onPartyCreated={(party) =>
-                setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)])
-              }
-              onPartyDeleted={(code) => {
-                setMyParties((prev) => prev.filter((p) => p.id !== code));
-                if (activePartyCode === code) setActivePartyCode(null);
+              onPartyCreated={(party) => {
+                setDeletedPartyCodes((prev) => prev.filter((c) => c !== party.id));
+                setMyParties((prev) => [party, ...prev.filter((p) => p.id !== party.id)]);
               }}
+              onPartyUpdated={handlePartyUpdated}
+              onPartyDeleted={(code) => handlePartyDeleted(code)}
               onToggleCampaignActive={handleToggleCampaignActive}
               onClaimItemToActiveCharacter={(item) => {
                 if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
@@ -9709,6 +9856,17 @@ function WorkbenchApp() {
                   journal: [entry, ...(prev.journal || [])],
                 }));
                 showToast(`Logged journal entry: ${entry.title}`);
+              }}
+              onAddLoanToActiveCharacter={(loan: CharLoanEntry) => {
+                if (activeCharTab.kind === 'shared' || activeCharTab.locked) {
+                  warnSheetLocked(activeCharTab.kind === 'shared', character.name);
+                  return;
+                }
+                setCharacter((prev) => ({
+                  ...prev,
+                  loans: [loan, ...(prev.loans || [])],
+                }));
+                showToast(`Added loan (${loan.principalCr.toLocaleString()} Cr): ${loan.lender}`);
               }}
               onApplySpaceTimeWalletTx={(tx: STWalletTx) => {
                 setSpaceTimeChar((prev) => ({

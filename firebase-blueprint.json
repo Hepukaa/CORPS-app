@@ -717,6 +717,11 @@
           "maxLength": 100,
           "description": "Party display name."
         },
+        "campaignName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional separate campaign title set by the party creator/GM."
+        },
         "description": {
           "type": "string",
           "maxLength": 300,
