@@ -6738,15 +6738,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   }
                                   className="min-w-0 flex-1 text-left cursor-pointer"
                                 >
-                                  <div className="flex items-baseline gap-1.5 min-w-0">
-                                    <span className="font-semibold text-[var(--ink-main)] truncate">{pwr.name}</span>
-                                    <span className="text-[10px] text-[var(--ink-muted)] truncate hidden @[420px]:inline">
+                                  <div className="font-semibold text-[11.5px] leading-tight text-[var(--ink-main)] break-words">
+                                    {pwr.name}
+                                  </div>
+                                  {playSummary && (
+                                    <div
+                                      className="text-[10px] leading-snug text-[var(--ink-muted)] truncate mt-0.5"
+                                      title={playSummary}
+                                    >
                                       {playSummary}
-                                    </span>
-                                  </div>
-                                  <div className="text-[10px] text-[var(--ink-muted)] truncate @[420px]:hidden">
-                                    {playSummary}
-                                  </div>
+                                    </div>
+                                  )}
                                 </button>
                               </div>
                               <div className="flex items-center gap-1 shrink-0 font-mono-num text-[10px]">
