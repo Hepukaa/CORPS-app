@@ -254,10 +254,16 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
     const parsed = normalizePowerInput((b.payload || {}) as Partial<PowerBuilderInput>);
     if (!parsed.name.trim()) parsed.name = b.name;
     const calc = calcCorpsPower(parsed);
-    const entry = powerToCharEntry(parsed, calc, undefined, {
-      sourceBuildId: b.id,
-      sourceBuildName: b.name,
-    });
+    const entry = powerToCharEntry(
+      parsed,
+      calc,
+      undefined,
+      {
+        sourceBuildId: b.id,
+        sourceBuildName: b.name,
+      },
+      { showOnMainSheet: true }
+    );
     onAddPowerToActiveCharacter(entry);
   };
 
@@ -558,7 +564,7 @@ export const PowersForgeView: React.FC<PowersForgeViewProps> = ({
                           {calc.typeDef.shortLabel} ·{' '}
                           {calc.aptitudeOnly ? `${calc.attrLabel} Apt ${calc.effectivePow}` : `Eff. ${calc.attrLabel} ${calc.effectivePow}`} · Diff {calc.difficulty} ·{' '}
                           {calc.finalApCost > 0 ? `${calc.finalApCost} AP / ` : ''}
-                          {calc.finalSpCost} SP
+                          {calc.finalSpCost} SP{parsed.rulesMode === 'expansion' ? ' · Expanded' : ''}
                         </div>
                       </div>
                       <span className="text-[10px] px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--border-line)] text-[var(--ink-muted)] shrink-0">

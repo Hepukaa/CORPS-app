@@ -14,6 +14,9 @@ export default defineConfig(() => {
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version || '1.0.0'),
     },
+    build: {
+      sourcemap: false,
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -162,6 +165,9 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
+        'firebase/app': '@firebase/app',
+        'firebase/auth': '@firebase/auth',
+        'firebase/firestore': '@firebase/firestore',
       },
     },
     server: {

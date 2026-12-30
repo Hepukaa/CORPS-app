@@ -38,7 +38,7 @@ import {
   makeDefaultCharacter,
   resolveItemReadiness,
 } from '../engine/characterMath';
-import { resolveCharPowerEntry } from '../engine/powerMath';
+import { formatPowerPlaySummary, resolveCharPowerEntry } from '../engine/powerMath';
 import {
   ST_ATTR_KEYS,
   ST_ATTR_LABELS,
@@ -918,6 +918,40 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
                     </div>
                   </div>
 
+                  {derived.attachedCustomStats.length > 0 && (
+                    <div className="border-t border-[var(--border-line)] pt-2 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                        Custom Attacks &amp; Stats ({derived.attachedCustomStats.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono-num text-[11px]">
+                        {derived.attachedCustomStats.map((cs) => (
+                          <div
+                            key={cs.id}
+                            className="flex items-center justify-between gap-2 border border-[var(--border-line)] bg-[var(--bg-surface)] px-2 py-1"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-sans font-semibold text-[var(--ink-main)] truncate">
+                                {cs.label}
+                              </div>
+                              <div className="text-[9.5px] font-sans text-[var(--ink-muted)] truncate">
+                                {cs.sourceName}
+                                {cs.formulaLabel ? ` · ${cs.formulaLabel}` : ''}
+                              </div>
+                            </div>
+                            <span
+                              className="font-bold shrink-0"
+                              style={{ color: cs.color || 'var(--accent)' }}
+                            >
+                              {cs.kind === 'attack'
+                                ? `${cs.value} DV (${cs.damageType || 'NL'})`
+                                : `${cs.value}${cs.unit ? ` ${cs.unit}` : ''}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {activeBleeders.length > 0 && (
                     <div className="border border-[var(--danger)] bg-[var(--danger)]/10 p-2 space-y-1">
                       <div className="text-[11px] font-bold text-[var(--danger)] flex items-center gap-1.5">
@@ -1143,18 +1177,28 @@ export const LiveCharacterViewerModal: React.FC<LiveCharacterViewerModalProps> =
                       <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] mb-2">
                         Powers ({ch.powers!.length})
                       </div>
-                      <div className="space-y-1">
-                        {ch.powers!.map((p) => (
-                          <div
-                            key={p.id}
-                            className="flex items-center justify-between border-b border-[var(--border-line)]/40 pb-0.5 text-[11px]"
-                          >
-                            <span className="font-medium">{p.name}</span>
-                            <span className="font-mono-num text-[var(--ink-muted)]">
-                              PL {p.powerLevel ?? 0}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="space-y-1.5">
+                        {ch.powers!.map((p) => {
+                          const playSummary = formatPowerPlaySummary(p);
+                          return (
+                            <div
+                              key={p.id}
+                              className="border-b border-[var(--border-line)]/40 pb-1 text-[11px]"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-[var(--ink-main)] truncate">{p.name}</span>
+                                <span className="font-mono-num text-[var(--ink-muted)] shrink-0">
+                                  PL {p.powerLevel ?? 0}
+                                </span>
+                              </div>
+                              {playSummary && (
+                                <div className="text-[10px] font-mono-num text-[var(--ink-muted)] mt-0.5 truncate">
+                                  {playSummary}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

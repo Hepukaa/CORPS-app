@@ -9,6 +9,7 @@ import {
 import {
   AlertTriangle,
   ArrowRightLeft,
+  ArrowUpDown,
   Backpack,
   Briefcase,
   Calculator,
@@ -22,6 +23,7 @@ import {
   Dices,
   Download,
   Eye,
+  EyeOff,
   Film,
   FolderPlus,
   GripVertical,
@@ -127,12 +129,14 @@ import {
 } from '../engine/characterMath';
 import { signed } from '../engine/weaponMath';
 import {
+  DEFAULT_POWER_INPUT,
   PowerBuilderInput,
   PowerBuilderResult,
   calcCorpsPower,
   charEntryToPowerInput,
   findDuplicateCharPowers,
   formatPowerAttrLabel,
+  formatPowerPlaySummary,
   normalizePowerAttrSource,
   normalizePowerInput,
   powerToCharEntry,
@@ -809,8 +813,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const [renameFolderDraft, setRenameFolderDraft] = useState('');
   const [editingPowerId, setEditingPowerId] = useState<string | null>(null);
-  const [creatingLocalPower, setCreatingLocalPower] = useState(false);
   const [powerLibSearch, setPowerLibSearch] = useState('');
+  const [mainPowersCollapsed, setMainPowersCollapsed] = useState(false);
+  const [expandedMainPowerIds, setExpandedMainPowerIds] = useState<Record<string, boolean>>({});
+  const [mainPowerSortMenuOpen, setMainPowerSortMenuOpen] = useState(false);
+  const [mainPowerSortBy, setMainPowerSortBy] = useState<'default' | 'name' | 'type' | 'attr' | 'sp'>('default');
+  const [mainPowerFilterType, setMainPowerFilterType] = useState<string>('all');
+  const [grimoireSearch, setGrimoireSearch] = useState('');
+  const [grimoireVisibilityFilter, setGrimoireVisibilityFilter] = useState<'all' | 'main' | 'grimoire'>('all');
+  const [grimoireTypeFilter, setGrimoireTypeFilter] = useState<string>('all');
+  const [grimoireSortBy, setGrimoireSortBy] = useState<'default' | 'name' | 'type' | 'attr' | 'sp' | 'main_first'>('default');
   const [quickHitLoc, setQuickHitLoc] = useState<HitLocKey | null>(null);
   const [quickHitDv, setQuickHitDv] = useState(5);
   const [quickHitMode, setQuickHitMode] = useState<'lt' | 'nl' | 'comb'>('lt');
@@ -851,37 +863,146 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     );
   }, [libraryPowerBuilds, powerLibSearch]);
 
+  const charPowerTypeOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of character.powers || []) {
+      if (p.category) set.add(p.category);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [character.powers]);
+
+  const getPowerRulesMode = (pwr: CharPowerEntry): 'core' | 'expansion' => {
+    if (!pwr.payloadJson) return 'core';
+    try {
+      const parsed = JSON.parse(pwr.payloadJson) as { rulesMode?: string };
+      return parsed?.rulesMode === 'expansion' ? 'expansion' : 'core';
+    } catch {
+      return 'core';
+    }
+  };
+
+  const sortPowerEntries = (
+    list: CharPowerEntry[],
+    sortBy: 'default' | 'name' | 'type' | 'attr' | 'sp' | 'main_first'
+  ): CharPowerEntry[] => {
+    if (sortBy === 'default') return list;
+    const copy = [...list];
+    copy.sort((a, b) => {
+      if (sortBy === 'main_first') {
+        const am = a.showOnMainSheet !== false ? 0 : 1;
+        const bm = b.showOnMainSheet !== false ? 0 : 1;
+        if (am !== bm) return am - bm;
+        return a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'type') {
+        const cmp = (a.category || '').localeCompare(b.category || '');
+        return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'attr') {
+        const aa = normalizePowerAttrSource(a.attrSource);
+        const bb = normalizePowerAttrSource(b.attrSource);
+        const cmp = aa.localeCompare(bb);
+        return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'sp') {
+        const diff = (b.spCost || 0) - (a.spCost || 0);
+        return diff !== 0 ? diff : a.name.localeCompare(b.name);
+      }
+      return 0;
+    });
+    return copy;
+  };
+
+  const mainSheetPowersAll = useMemo(
+    () => (character.powers || []).filter((p) => p.showOnMainSheet !== false),
+    [character.powers]
+  );
+
+  const hiddenMainPowerCount = (character.powers || []).length - mainSheetPowersAll.length;
+
+  const displayedMainSheetPowers = useMemo(() => {
+    const filtered =
+      mainPowerFilterType === 'all'
+        ? mainSheetPowersAll
+        : mainSheetPowersAll.filter((p) => p.category === mainPowerFilterType);
+    return sortPowerEntries(filtered, mainPowerSortBy);
+  }, [mainSheetPowersAll, mainPowerFilterType, mainPowerSortBy]);
+
+  const displayedGrimoirePowers = useMemo(() => {
+    const q = grimoireSearch.trim().toLowerCase();
+    const filtered = (character.powers || []).filter((p) => {
+      const onMain = p.showOnMainSheet !== false;
+      if (grimoireVisibilityFilter === 'main' && !onMain) return false;
+      if (grimoireVisibilityFilter === 'grimoire' && onMain) return false;
+      if (grimoireTypeFilter !== 'all' && p.category !== grimoireTypeFilter) return false;
+      if (q) {
+        const hay = `${p.name} ${p.category} ${p.baseEffect} ${p.limitationsText} ${p.notes || ''} ${p.attrSource || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return sortPowerEntries(filtered, grimoireSortBy);
+  }, [character.powers, grimoireSearch, grimoireVisibilityFilter, grimoireTypeFilter, grimoireSortBy]);
+
   const editingPowerEntry = useMemo(
     () => (editingPowerId ? (character.powers || []).find((p) => p.id === editingPowerId) || null : null),
     [editingPowerId, character.powers]
   );
 
-  const handleSaveCharacterPower = (entry: CharPowerEntry, isEdit: boolean) => {
-    setCharacter((prev) => {
-      const list = prev.powers || [];
-      return {
-        ...prev,
-        powers: isEdit
-          ? list.map((p) =>
-              p.id === entry.id
-                ? {
-                    ...entry,
-                    statModifiers: entry.statModifiers ?? p.statModifiers,
-                    highlightColor: entry.highlightColor ?? p.highlightColor,
-                    modsActive: p.modsActive ?? entry.modsActive,
-                  }
-                : p
-            )
-          : [...list, entry],
-      };
+  const handleCreateInherentPower = () => {
+    const freshInput = normalizePowerInput({
+      ...DEFAULT_POWER_INPUT,
+      name: 'New Power',
+      powLevel: Math.max(1, derived.effectiveAttrs.POW || 5),
+      statModifiers: [],
     });
-    setEditingPowerId(null);
-    setCreatingLocalPower(false);
-    onNotify?.(
-      isEdit
-        ? `Updated local variant "${entry.name}" (Powers Library unchanged).`
-        : `Added local power "${entry.name}" (${entry.spCost} SP${entry.apCost > 0 ? `, ${entry.apCost} AP` : ''}).`
-    );
+    const calc = calcCorpsPower(freshInput);
+    const entry = powerToCharEntry(freshInput, calc, undefined, undefined, {
+      showOnMainSheet: true,
+    });
+    setCharacter((prev) => ({
+      ...prev,
+      powers: [...(prev.powers || []), entry],
+    }));
+    setGrimoireVisibilityFilter('all');
+    setGrimoireTypeFilter('all');
+    setGrimoireSearch('');
+    setEditingPowerId(entry.id);
+    setSubTab('powers');
+    onNotify?.('Created new inherent power on sheet. All edits sync automatically.');
+  };
+
+  const handleLiveUpdateCharacterPower = (entry: CharPowerEntry) => {
+    setCharacter((prev) => ({
+      ...prev,
+      powers: (prev.powers || []).map((p) => {
+        if (p.id !== entry.id) return p;
+        const cleanMods = Array.isArray(entry.statModifiers)
+          ? entry.statModifiers
+          : Array.isArray(p.statModifiers)
+            ? p.statModifiers
+            : [];
+        return {
+          ...entry,
+          statModifiers: cleanMods,
+          highlightColor: entry.highlightColor ?? p.highlightColor,
+          modsActive: p.modsActive ?? entry.modsActive,
+          showOnMainSheet: p.showOnMainSheet !== false,
+          sourceBuildId: p.sourceBuildId ?? entry.sourceBuildId,
+          sourceBuildName: p.sourceBuildName ?? entry.sourceBuildName,
+        };
+      }),
+    }));
+  };
+
+  const handleTogglePowerShowOnMainSheet = (id: string) => {
+    setCharacter((prev) => ({
+      ...prev,
+      powers: (prev.powers || []).map((p) =>
+        p.id === id ? { ...p, showOnMainSheet: p.showOnMainSheet === false ? true : false } : p
+      ),
+    }));
   };
 
   const handleSavePowerVariantToLibrary = async (
@@ -955,7 +1076,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         powLevel: Math.max(1, rawPwr.powerLevel || 5),
         baseDifficulty: rawPwr.difficulty || 4,
         notes: rawPwr.notes || '',
-        statModifiers: rawPwr.statModifiers,
+        statModifiers: Array.isArray(rawPwr.statModifiers) ? rawPwr.statModifiers : [],
         highlightColor: rawPwr.highlightColor,
       });
     const calc = calcCorpsPower(parsed);
@@ -975,10 +1096,16 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     const parsed = normalizePowerInput((b.payload || {}) as Partial<PowerBuilderInput>);
     if (!parsed.name.trim()) parsed.name = b.name;
     const calc = calcCorpsPower(parsed);
-    const entry = powerToCharEntry(parsed, calc, undefined, {
-      sourceBuildId: b.id,
-      sourceBuildName: b.name,
-    });
+    const entry = powerToCharEntry(
+      parsed,
+      calc,
+      undefined,
+      {
+        sourceBuildId: b.id,
+        sourceBuildName: b.name,
+      },
+      { showOnMainSheet: true }
+    );
     const alreadyExists = (character.powers || []).some(
       (p) => p.sourceBuildId === b.id || (p.name.trim().toLowerCase() === entry.name.trim().toLowerCase() && p.category === entry.category)
     );
@@ -997,6 +1124,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
           ...entry,
           id: existing.id,
           modsActive: existing.modsActive ?? entry.modsActive,
+          showOnMainSheet: existing.showOnMainSheet !== false,
         };
         return { ...prev, powers: nextList };
       }
@@ -1007,8 +1135,8 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
     });
     onNotify?.(
       alreadyExists
-        ? `Updated "${entry.name}" on ${character.name || 'character'} from Powers Library.`
-        : `Added "${entry.name}" from Powers Library to ${character.name || 'character'} (editable locally).`
+        ? `Updated "${entry.name}" on ${character.name || 'character'} from Powers Forge.`
+        : `Imported "${entry.name}" from Powers Forge onto ${character.name || 'character'}.`
     );
   };
 
@@ -1031,6 +1159,12 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
       powers: (prev.powers || []).filter((p) => p.id !== id),
     }));
     if (editingPowerId === id) setEditingPowerId(null);
+    setExpandedMainPowerIds((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
   const persistCustomFolders = (next: string[]) => {
@@ -6327,7 +6461,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                                   className="px-1 py-0 text-[9.5px] font-mono-num font-bold border"
                                   style={{ borderColor: tColor, color: tColor }}
                                 >
-                                  {formatTraitModChip(m)}
+                                  {formatTraitModChip(m, { attrs: derived.effectiveAttrs })}
                                 </span>
                               ))}
                             </div>
@@ -6363,224 +6497,406 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
 
               {/* CORPS Paranormal Powers Summary Card */}
               <div className="border border-[var(--border-strong)] text-xs">
-                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex items-center justify-between gap-2">
-                  <span className="font-bold italic inline-flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-                    Powers ({(character.powers || []).length})
-                  </span>
-                  {!isLocked && (
-                    <div className="flex items-center gap-1">
+                <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-2 py-1.5 flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMainPowersCollapsed((v) => !v)}
+                      title={mainPowersCollapsed ? 'Show Powers section on Main Sheet' : 'Collapse entire Powers section on Main Sheet (powers remain in Powers tab)'}
+                      className="inline-flex items-center gap-1 font-bold italic text-[var(--ink-main)] hover:text-[var(--accent)] cursor-pointer"
+                    >
+                      {mainPowersCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                      )}
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      <span>
+                        Powers ({mainSheetPowersAll.length}
+                        {hiddenMainPowerCount > 0 ? `/${(character.powers || []).length}` : ''})
+                      </span>
+                    </button>
+                    {hiddenMainPowerCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGrimoireVisibilityFilter('grimoire');
+                          setSubTab('powers');
+                        }}
+                        title="View powers hidden from Main Sheet inside the Powers tab grimoire"
+                        className="text-[10px] text-[var(--ink-muted)] hover:text-[var(--accent)] underline cursor-pointer truncate"
+                      >
+                        {hiddenMainPowerCount} in Powers tab
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!mainPowersCollapsed && mainSheetPowersAll.length > 0 && (
+                      <>
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setMainPowerSortMenuOpen((v) => !v)}
+                            title="Sort and filter Main Sheet powers"
+                            className={`px-1.5 py-0.5 text-[10px] border inline-flex items-center gap-0.5 cursor-pointer ${
+                              mainPowerSortBy !== 'default' || mainPowerFilterType !== 'all'
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
+                            }`}
+                          >
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                          {mainPowerSortMenuOpen && (
+                            <div className="absolute right-0 top-full mt-1 z-30 w-52 bg-[var(--bg-surface)] border border-[var(--border-strong)] p-2 space-y-2 text-[11px] shadow-md">
+                              <div className="flex items-center justify-between border-b border-[var(--border-line)] pb-1">
+                                <span className="font-bold text-[var(--ink-main)]">Sort &amp; Filter</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setMainPowerSortMenuOpen(false)}
+                                  className="text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <label className="block space-y-0.5">
+                                <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">Sort by</span>
+                                <select
+                                  value={mainPowerSortBy}
+                                  onChange={(e) => setMainPowerSortBy(e.target.value as 'default' | 'name' | 'type' | 'attr' | 'sp')}
+                                  className="w-full px-1.5 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                                >
+                                  <option value="default">Default Order</option>
+                                  <option value="name">Name (A–Z)</option>
+                                  <option value="type">Effect Type</option>
+                                  <option value="attr">Attribute (POW / HLT)</option>
+                                  <option value="sp">SP Cost (High–Low)</option>
+                                </select>
+                              </label>
+                              <label className="block space-y-0.5">
+                                <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">Effect Filter</span>
+                                <select
+                                  value={mainPowerFilterType}
+                                  onChange={(e) => setMainPowerFilterType(e.target.value)}
+                                  className="w-full px-1.5 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                                >
+                                  <option value="all">All Effects</option>
+                                  {charPowerTypeOptions.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                      {cat}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              {(mainPowerSortBy !== 'default' || mainPowerFilterType !== 'all') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMainPowerSortBy('default');
+                                    setMainPowerFilterType('all');
+                                  }}
+                                  className="w-full py-0.5 text-[10px] border border-[var(--border-line)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const allExpanded =
+                              displayedMainSheetPowers.length > 0 &&
+                              displayedMainSheetPowers.every((p) => expandedMainPowerIds[p.id]);
+                            if (allExpanded) {
+                              setExpandedMainPowerIds({});
+                            } else {
+                              const next: Record<string, boolean> = {};
+                              for (const p of displayedMainSheetPowers) next[p.id] = true;
+                              setExpandedMainPowerIds(next);
+                            }
+                          }}
+                          title={
+                            displayedMainSheetPowers.length > 0 &&
+                            displayedMainSheetPowers.every((p) => expandedMainPowerIds[p.id])
+                              ? 'Collapse all powers'
+                              : 'Expand all powers'
+                          }
+                          className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          {displayedMainSheetPowers.length > 0 &&
+                          displayedMainSheetPowers.every((p) => expandedMainPowerIds[p.id]) ? (
+                            <ChevronsDownUp className="w-3 h-3" />
+                          ) : (
+                            <ChevronsUpDown className="w-3 h-3" />
+                          )}
+                        </button>
+                      </>
+                    )}
+                    {!isLocked && (
                       <button
                         type="button"
                         onClick={() => {
                           setEditingPowerId(null);
-                          setCreatingLocalPower(false);
                           setSubTab('powers');
                         }}
-                        className="px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                        className="px-2 py-0.5 text-[10.5px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
                       >
-                        + Library / Manage
+                        Manage
                       </button>
-                      {onOpenPowersForge && (
-                        <button
-                          type="button"
-                          onClick={onOpenPowersForge}
-                          className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-                          title="Open Powers Forge top tab"
-                        >
-                          Forge ↗
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
-                {(character.powers || []).length === 0 ? (
+                {mainPowersCollapsed ? null : (character.powers || []).length === 0 ? (
                   <div className="p-2 text-[11px] text-[var(--ink-muted)] italic">
-                    No paranormal powers yet. Add from the Powers Library or construct powers in the Powers Forge.
+                    No paranormal powers yet. Open the Powers tab to create one or import from the Powers Forge.
+                  </div>
+                ) : mainSheetPowersAll.length === 0 ? (
+                  <div className="p-2 text-[11px] text-[var(--ink-muted)] italic flex items-center justify-between gap-2">
+                    <span>All {(character.powers || []).length} power(s) are set to Grimoire Only.</span>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('powers')}
+                      className="text-[var(--accent)] font-semibold hover:underline cursor-pointer shrink-0"
+                    >
+                      Open Powers Tab
+                    </button>
+                  </div>
+                ) : displayedMainSheetPowers.length === 0 ? (
+                  <div className="p-2 text-[11px] text-[var(--ink-muted)] italic flex items-center justify-between gap-2">
+                    <span>No Main Sheet powers match the active filter ({mainPowerFilterType}).</span>
+                    <button
+                      type="button"
+                      onClick={() => setMainPowerFilterType('all')}
+                      className="text-[var(--accent)] font-semibold hover:underline cursor-pointer shrink-0"
+                    >
+                      Clear Filter
+                    </button>
                   </div>
                 ) : (
-                  <div className="divide-y divide-[var(--border-line)]">
-                    {(character.powers || []).map((rawPwr) => {
-                      const pwr = resolveCharPowerEntry(rawPwr);
-                      const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
-                      const normAttr = normalizePowerAttrSource(pwr.attrSource);
-                      const baseAttrTag = formatPowerAttrLabel(normAttr);
-                      const attrTag = isAptOnly ? `${baseAttrTag} Apt` : baseAttrTag;
-                      const rollAttrKey: CharAttrKey =
-                        pwr.rollAttr || (normAttr !== 'item_pow' ? normAttr : 'POW');
-                      const rollTarget = resolvePowerRollTarget(pwr, rollAttrKey, pwr.powerLevel);
-                      const pwrMods = pwr.statModifiers || [];
-                      const pwrModsActive = pwr.modsActive !== false;
-                      return (
-                      <div key={pwr.id} className="px-2 py-1.5 space-y-1 hover:bg-[var(--bg-well)]/60">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="min-w-0 flex flex-wrap items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openQuickRoll({
-                                  mode: 'corps_test',
-                                  label: `Power: ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`})`,
-                                  level: rollTarget.level,
-                                  difficulty: pwr.difficulty || 4,
-                                  skillKey: rollTarget.skillKey,
-                                })
-                              }
-                              title={`Roll ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`}, Diff ${pwr.difficulty || 4}${pwr.rollHint ? ` · ${pwr.rollHint}` : ''})`}
-                              className="p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
-                            >
-                              <Dices className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="font-semibold text-[var(--ink-main)] truncate">{pwr.name}</span>
-                            <span className="text-[10px] px-1 bg-[var(--bg-well)] border border-[var(--border-line)] font-mono-num shrink-0">
-                              {pwr.category} · {attrTag} {pwr.powerLevel}
-                            </span>
-                            {pwr.visibleLabel && (
-                              <span
-                                className={`text-[9px] px-1 border font-semibold shrink-0 ${
-                                  pwr.visibleLabel === 'Invisible'
-                                    ? 'bg-[var(--ok-soft)]/50 text-[var(--ok)] border-[var(--ok)]/40'
-                                    : 'bg-[var(--warn-soft)]/60 text-[var(--warn)] border-[var(--warn)]/40'
-                                }`}
-                                title={pwr.categoryBreakdown || undefined}
-                              >
-                                {pwr.visibleLabel}
-                              </span>
-                            )}
-                            {pwr.religiousMagicDiff ? (
-                              <span
-                                className="text-[9px] px-1 bg-[var(--warn-soft)] text-[var(--warn)] border border-[var(--warn)]/40 font-mono-num shrink-0"
-                                title="CORPS Rules Expansion p. 23 Religious Magic Difficulty"
-                              >
-                                Rel. Diff {pwr.religiousMagicDiff}
-                              </span>
-                            ) : null}
-                            {pwr.sourceBuildId && (
-                              <span
-                                className="text-[9px] px-1 bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40 shrink-0"
-                                title={`Copied from Powers Library "${pwr.sourceBuildName || pwr.name}". Local edits only affect this character.`}
-                              >
-                                Local
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0 font-mono-num text-[10px]">
-                            <span className="text-[var(--accent)] font-bold">
-                              {pwr.apCost > 0 ? `${pwr.apCost}AP/` : ''}{pwr.spCost}SP
-                            </span>
-                            {pwrMods.length > 0 && !isLocked && (
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePowerModsActive(pwr.id)}
-                                title={pwrModsActive ? 'Power stat modifiers active (click to toggle off)' : 'Power stat modifiers inactive (click to toggle on)'}
-                                className={`px-1 py-0.5 text-[9px] font-bold border cursor-pointer ${
-                                  pwrModsActive
-                                    ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok-soft)]/40'
-                                    : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-surface)]'
-                                }`}
-                              >
-                                {pwrModsActive ? 'ON' : 'OFF'}
-                              </button>
-                            )}
-                            {!isLocked && (
-                              <>
+                  <>
+                    <div className="max-h-[340px] overflow-y-auto divide-y divide-[var(--border-line)]">
+                      {displayedMainSheetPowers.map((rawPwr) => {
+                        const pwr = resolveCharPowerEntry(rawPwr);
+                        const isExpanded = Boolean(expandedMainPowerIds[pwr.id]);
+                        const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
+                        const normAttr = normalizePowerAttrSource(pwr.attrSource);
+                        const baseAttrTag = formatPowerAttrLabel(normAttr);
+                        const attrTag = isAptOnly ? `${baseAttrTag} Apt` : baseAttrTag;
+                        const rollAttrKey: CharAttrKey =
+                          pwr.rollAttr || (normAttr !== 'item_pow' ? normAttr : 'POW');
+                        const rollTarget = resolvePowerRollTarget(pwr, rollAttrKey, pwr.powerLevel);
+                        const pwrMods = Array.isArray(pwr.statModifiers) ? pwr.statModifiers : [];
+                        const pwrModsActive = pwr.modsActive !== false;
+                        const playSummary = formatPowerPlaySummary(pwr);
+                        const isExpandedRules = getPowerRulesMode(pwr) === 'expansion';
+                        return (
+                          <div key={pwr.id} className="px-2 py-1 hover:bg-[var(--bg-well)]/50">
+                            {/* Compact collapsed row */}
+                            <div className="flex items-center justify-between gap-1.5 min-h-[30px]">
+                              <div className="min-w-0 flex-1 flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => setPowerModModalId(pwr.id)}
-                                  title="Attach or edit characteristic/stat modifiers on this power"
-                                  className={`px-1 py-0.5 text-[9.5px] border cursor-pointer ${
-                                    pwrMods.length > 0
-                                      ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]/60 font-bold'
-                                      : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
-                                  }`}
+                                  onClick={() =>
+                                    setExpandedMainPowerIds((prev) => ({
+                                      ...prev,
+                                      [pwr.id]: !prev[pwr.id],
+                                    }))
+                                  }
+                                  className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer shrink-0"
+                                  title={isExpanded ? 'Collapse power details' : 'Expand power details'}
                                 >
-                                  Stats{pwrMods.length > 0 ? ` (${pwrMods.length})` : ''}
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronRight className="w-3 h-3" />
+                                  )}
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingPowerId(pwr.id);
-                                    setCreatingLocalPower(false);
-                                    setSubTab('powers');
-                                  }}
-                                  title="Edit local character variant (does not change Powers Library)"
-                                  className="px-1 py-0.5 border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-                                >
-                                  <Pencil className="w-2.5 h-2.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCharacterPower(pwr.id)}
-                                  title="Remove power"
-                                  className="px-1 text-[var(--danger)] font-bold cursor-pointer"
-                                >
-                                  ×
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div className="text-[10px] text-[var(--ink-muted)] leading-snug pl-5">
-                          <span className="text-[var(--ink-main)]">{pwr.baseEffect}</span> · {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel}
-                          {pwr.exertionCost > 0 ? ` · ${pwr.exertionCost} Exert` : ' · Constant'}
-                        </div>
-                        {pwr.categoryBreakdown && (
-                          <div className="text-[9.5px] text-[var(--ink-muted)] font-mono-num leading-snug pl-5">
-                            {pwr.categoryBreakdown}
-                          </div>
-                        )}
-                        {pwrMods.length > 0 && (
-                          <div className={`pl-5 flex flex-wrap gap-1 ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
-                            {pwrMods.map((m) => (
-                              <span
-                                key={m.id}
-                                className="text-[9.5px] px-1 py-0.25 border border-[var(--accent)]/40 bg-[var(--accent-soft)]/40 text-[var(--ink-main)] font-mono-num"
-                              >
-                                {formatTraitModChip(m)}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
-                          <div className="pl-5 pt-0.5 space-y-0.5">
-                            {pwr.conditionalStates.map((st, sIdx) => (
-                              <div
-                                key={`${pwr.id}-cs-${sIdx}`}
-                                className="flex items-center justify-between gap-1 text-[10px] px-1.5 py-0.5 bg-[var(--bg-well)]/70 border border-[var(--border-line)]"
-                              >
-                                <span className="truncate text-[var(--ink-muted)]" title={st.contextDiffs || undefined}>
-                                  <strong className="text-[var(--ink-main)]">{st.label}:</strong> {st.effectSummary}
-                                </span>
                                 <button
                                   type="button"
                                   onClick={() =>
                                     openQuickRoll({
                                       mode: 'corps_test',
-                                      label: `${pwr.name} — ${st.label}`,
-                                      level: rollTarget.boundLabel ? rollTarget.level : st.effectivePow,
+                                      label: `Power: ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`})`,
+                                      level: rollTarget.level,
                                       difficulty: pwr.difficulty || 4,
                                       skillKey: rollTarget.skillKey,
                                     })
                                   }
-                                  className="text-[9.5px] font-mono-num text-[var(--accent)] font-bold hover:underline cursor-pointer shrink-0"
-                                  title={`Roll ${pwr.name} under ${st.label}`}
+                                  title={`Roll ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`}, Diff ${pwr.difficulty || 4}${pwr.rollHint ? ` · ${pwr.rollHint}` : ''})`}
+                                  className="p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
                                 >
-                                  Roll ({rollTarget.boundLabel ? rollTarget.level : st.effectivePow})
+                                  <Dices className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedMainPowerIds((prev) => ({
+                                      ...prev,
+                                      [pwr.id]: !prev[pwr.id],
+                                    }))
+                                  }
+                                  className="min-w-0 flex-1 text-left cursor-pointer"
+                                >
+                                  <div className="flex items-baseline gap-1.5 min-w-0">
+                                    <span className="font-semibold text-[var(--ink-main)] truncate">{pwr.name}</span>
+                                    <span className="text-[10px] text-[var(--ink-muted)] truncate hidden @[420px]:inline">
+                                      {playSummary}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-[var(--ink-muted)] truncate @[420px]:hidden">
+                                    {playSummary}
+                                  </div>
                                 </button>
                               </div>
-                            ))}
+                              <div className="flex items-center gap-1 shrink-0 font-mono-num text-[10px]">
+                                {pwrMods.length > 0 && !isLocked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTogglePowerModsActive(pwr.id)}
+                                    title={pwrModsActive ? 'Attached stat modifiers active (click to toggle off)' : 'Attached stat modifiers inactive (click to toggle on)'}
+                                    className={`px-1 py-0 text-[9px] font-bold border cursor-pointer ${
+                                      pwrModsActive
+                                        ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok-soft)]/40'
+                                        : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-surface)]'
+                                    }`}
+                                  >
+                                    {pwrModsActive ? 'ON' : 'OFF'}
+                                  </button>
+                                )}
+                                <span className="text-[var(--accent)] font-bold">
+                                  {pwr.apCost > 0 ? `${pwr.apCost}AP/` : ''}{pwr.spCost}SP
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Expanded full detail view */}
+                            {isExpanded && (
+                              <div className="mt-1.5 pt-1.5 pl-5 border-t border-[var(--border-line)] space-y-1.5 text-[10.5px]">
+                                <div className="text-[var(--ink-muted)] font-mono-num leading-snug">
+                                  <span className="font-semibold text-[var(--ink-main)] font-sans">{pwr.category}</span>
+                                  {' · '}
+                                  {attrTag} {pwr.powerLevel}
+                                  {' · '}
+                                  Diff {pwr.difficulty || 4}
+                                  {pwr.visibleLabel ? ` · ${pwr.visibleLabel}` : ''}
+                                  {pwr.religiousMagicDiff ? ` · Rel. Diff ${pwr.religiousMagicDiff}` : ''}
+                                  {isExpandedRules ? ' · Expanded' : ''}
+                                  {pwr.sourceBuildId ? ' · Imported Copy' : ''}
+                                </div>
+                                <div className="text-[var(--ink-main)] leading-snug">
+                                  {playSummary}
+                                </div>
+                                {pwr.categoryBreakdown && (
+                                  <div className="text-[9.5px] text-[var(--ink-muted)] font-mono-num leading-snug">
+                                    {pwr.categoryBreakdown}
+                                  </div>
+                                )}
+                                {pwr.limitationsText && pwr.limitationsText !== 'None' && (
+                                  <div className="text-[10px] text-[var(--ink-muted)] leading-snug">
+                                    <span className="font-semibold text-[var(--ink-main)]">Limits:</span> {pwr.limitationsText}
+                                  </div>
+                                )}
+                                {pwrMods.length > 0 && (
+                                  <div className={`flex flex-wrap gap-1 ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
+                                    {pwrMods.map((m) => (
+                                      <span
+                                        key={m.id}
+                                        className="text-[9.5px] px-1 py-0 border border-[var(--accent)]/40 bg-[var(--accent-soft)]/40 text-[var(--ink-main)] font-mono-num"
+                                      >
+                                        {formatTraitModChip(m, { attrs: derived.effectiveAttrs, powerEffectivePow: pwr.powerLevel })}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
+                                  <div className="space-y-0.5 pt-0.5">
+                                    {pwr.conditionalStates.map((st, sIdx) => (
+                                      <div
+                                        key={`${pwr.id}-cs-${sIdx}`}
+                                        className="flex items-center justify-between gap-1 text-[10px] px-1.5 py-0.5 bg-[var(--bg-well)]/70 border border-[var(--border-line)]"
+                                      >
+                                        <span className="truncate text-[var(--ink-muted)]" title={st.contextDiffs || undefined}>
+                                          <strong className="text-[var(--ink-main)]">{st.label}:</strong> {st.effectSummary}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openQuickRoll({
+                                              mode: 'corps_test',
+                                              label: `${pwr.name} — ${st.label}`,
+                                              level: rollTarget.boundLabel ? rollTarget.level : st.effectivePow,
+                                              difficulty: pwr.difficulty || 4,
+                                              skillKey: rollTarget.skillKey,
+                                            })
+                                          }
+                                          className="text-[9.5px] font-mono-num text-[var(--accent)] font-bold hover:underline cursor-pointer shrink-0"
+                                          title={`Roll ${pwr.name} under ${st.label}`}
+                                        >
+                                          Roll ({rollTarget.boundLabel ? rollTarget.level : st.effectivePow})
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {pwr.notes && (
+                                  <div className="text-[10px] text-[var(--ink-muted)] italic">
+                                    {pwr.notes}
+                                  </div>
+                                )}
+                                {!isLocked && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setPowerModModalId(pwr.id)}
+                                      className={`px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                                        pwrMods.length > 0
+                                          ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]/50 font-semibold'
+                                          : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                      }`}
+                                    >
+                                      Attach Characteristics{pwrMods.length > 0 ? ` (${pwrMods.length})` : ''}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingPowerId(pwr.id);
+                                        setSubTab('powers');
+                                      }}
+                                      className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Pencil className="w-2.5 h-2.5" /> Edit in Powers Tab
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTogglePowerShowOnMainSheet(pwr.id)}
+                                      title="Hide from Main Sheet (keeps power in Powers tab grimoire)"
+                                      className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink-main)] inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <EyeOff className="w-2.5 h-2.5" /> Grimoire Only
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteCharacterPower(pwr.id)}
+                                      className="px-1.5 py-0.5 text-[10px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] hover:border-[var(--danger)] ml-auto cursor-pointer"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                      );
-                    })}
-                    <div className="bg-[var(--bg-well)] px-2 py-1 flex items-center justify-between text-[11px] font-bold">
+                        );
+                      })}
+                    </div>
+                    <div className="bg-[var(--bg-well)] border-t border-[var(--border-line)] px-2 py-1 flex items-center justify-between text-[11px] font-bold">
                       <span>Total Powers Cost</span>
                       <span className="font-mono-num">
                         {derived.powerApSum} AP · {derived.powerSpSum} SP
                       </span>
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
 
@@ -8734,6 +9050,35 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                         </div>
                       );
                     })}
+                    {derived.attachedCustomStats.length > 0 &&
+                      derived.attachedCustomStats.map((cs) => (
+                        <div
+                          key={cs.id}
+                          className="px-2 py-1 flex items-center justify-between gap-1.5 text-[11px] bg-[var(--bg-well)]/35"
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: cs.color }}
+                            />
+                            <span className="font-medium text-[var(--ink-main)] truncate">
+                              {cs.label}
+                            </span>
+                            <span className="text-[9.5px] text-[var(--ink-muted)] truncate">
+                              {cs.sourceName}
+                            </span>
+                          </div>
+                          <span
+                            className="font-mono-num font-bold shrink-0"
+                            style={{ color: cs.color }}
+                            title={cs.formulaLabel || undefined}
+                          >
+                            {cs.kind === 'attack'
+                              ? `DV ${cs.value} (${cs.damageType || 'NL'})`
+                              : `${cs.value >= 0 ? `+${cs.value}` : cs.value}${cs.unit ? ` ${cs.unit}` : ''}`}
+                          </span>
+                        </div>
+                      ))}
                   </div>
                 </div>
 
@@ -12681,7 +13026,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
         </div>
       )}
 
-      {/* ── SUB-TAB: CHARACTER POWERS, LIBRARY PICKER & LOCAL VARIANT EDITOR ── */}
+      {/* ── SUB-TAB: CHARACTER POWERS GRIMOIRE (INHERENT LIVE EDITOR) & FORGE IMPORT ── */}
       {subTab === 'powers' && (
         <div className="space-y-4">
           {isLocked && (
@@ -12710,69 +13055,145 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               )}
             </div>
           )}
-          {/* Active Character Powers */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[var(--accent)]" />
-                <h3 className="font-bold text-sm text-[var(--ink-main)]">
-                  Assigned Character Powers ({(character.powers || []).length})
-                </h3>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-mono-num text-[var(--ink-muted)]">
-                  Total Spent: <strong className="text-[var(--ink-main)]">{derived.powerApSum} AP</strong> ·{' '}
-                  <strong className="text-[var(--accent)]">{derived.powerSpSum} SP</strong>{' '}
-                  (Remaining: {derived.remainingAp} AP / {derived.remainingSp} SP)
+
+          {/* Inherent Character Powers Grimoire */}
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs">
+            <div className="bg-[var(--bg-well)] border-b border-[var(--border-line)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span className="font-bold text-sm text-[var(--ink-main)] inline-flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-[var(--accent)]" />
+                  Powers Grimoire ({(character.powers || []).length})
                 </span>
-                {!isLocked && (
-                  <>
-                    {(() => {
-                      const dupInfo = findDuplicateCharPowers(character.powers || []);
-                      if (dupInfo.removedCount <= 0) return null;
-                      return (
-                        <button
-                          type="button"
-                          onClick={handleCleanCharDuplicatePowers}
-                          title={`Remove ${dupInfo.removedCount} identical duplicate power(s) from this character`}
-                          className="px-2 py-1 text-xs font-semibold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3 h-3" /> Clean Duplicates ({dupInfo.removedCount})
-                        </button>
-                      );
-                    })()}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPowerId(null);
-                        setCreatingLocalPower((v) => !v);
-                      }}
-                      className="px-2.5 py-1 text-xs font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer"
-                    >
-                      {creatingLocalPower ? 'Hide Local Builder' : '+ Custom Local Power'}
-                    </button>
-                    {onOpenPowersForge && (
+                <span className="font-mono-num text-[11px] text-[var(--ink-muted)]">
+                  {derived.powerApSum} AP · {derived.powerSpSum} SP spent · {mainSheetPowersAll.length} on Main Sheet
+                </span>
+              </div>
+              {!isLocked && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(() => {
+                    const dupInfo = findDuplicateCharPowers(character.powers || []);
+                    if (dupInfo.removedCount <= 0) return null;
+                    return (
                       <button
                         type="button"
-                        onClick={onOpenPowersForge}
-                        className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+                        onClick={handleCleanCharDuplicatePowers}
+                        title={`Remove ${dupInfo.removedCount} identical duplicate power(s) from this character`}
+                        className="px-2 py-1 text-[11px] font-semibold border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] hover:opacity-90 cursor-pointer inline-flex items-center gap-1"
                       >
-                        Open Powers Forge ↗
+                        <Trash2 className="w-3 h-3" /> Clean Dupes ({dupInfo.removedCount})
                       </button>
-                    )}
-                  </>
-                )}
-              </div>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    onClick={handleCreateInherentPower}
+                    className="px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Make New Power
+                  </button>
+                  {onOpenPowersForge && (
+                    <button
+                      type="button"
+                      onClick={onOpenPowersForge}
+                      className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                      title="Open standalone Powers Forge templates"
+                    >
+                      Powers Forge ↗
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
+            {/* Compact Grimoire Filter & Sort Toolbar */}
+            {(character.powers || []).length > 0 && (
+              <div className="border-b border-[var(--border-line)] px-3 py-1.5 flex flex-wrap items-center gap-2 bg-[var(--bg-surface)]">
+                <input
+                  type="text"
+                  value={grimoireSearch}
+                  onChange={(e) => setGrimoireSearch(e.target.value)}
+                  placeholder="Search grimoire..."
+                  className="px-2 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] w-44 min-w-[140px]"
+                />
+                <div className="flex items-center border border-[var(--border-line)] text-[10.5px]">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['main', `Main Sheet (${mainSheetPowersAll.length})`],
+                      ['grimoire', `Grimoire Only (${hiddenMainPowerCount})`],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setGrimoireVisibilityFilter(val)}
+                      className={`px-2 py-1 cursor-pointer ${
+                        grimoireVisibilityFilter === val
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                          : 'bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  value={grimoireTypeFilter}
+                  onChange={(e) => setGrimoireTypeFilter(e.target.value)}
+                  className="px-2 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                >
+                  <option value="all">All Effects</option>
+                  {charPowerTypeOptions.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={grimoireSortBy}
+                  onChange={(e) =>
+                    setGrimoireSortBy(
+                      e.target.value as 'default' | 'name' | 'type' | 'attr' | 'sp' | 'main_first'
+                    )
+                  }
+                  className="px-2 py-1 text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)]"
+                >
+                  <option value="default">Sort: Default</option>
+                  <option value="main_first">Sort: Main Sheet First</option>
+                  <option value="name">Sort: Name (A–Z)</option>
+                  <option value="type">Sort: Effect Type</option>
+                  <option value="attr">Sort: POW vs. HLT</option>
+                  <option value="sp">Sort: SP Cost (High–Low)</option>
+                </select>
+              </div>
+            )}
+
+            {/* Compact Grimoire Rows with Expandable Live Editor */}
             {(character.powers || []).length === 0 ? (
-              <div className="text-xs text-[var(--ink-muted)] italic py-3">
-                No powers assigned to {character.name || 'this character'} yet. Add any saved power from the Powers Library below, or open Powers Forge to design new powers.
+              <div className="p-4 text-xs text-[var(--ink-muted)] italic">
+                No powers on {character.name || 'this character'} yet. Click <strong>+ Make New Power</strong> to create an inherent power directly on this sheet, or import a pre-made template from the Powers Forge below.
+              </div>
+            ) : displayedGrimoirePowers.length === 0 ? (
+              <div className="p-4 text-xs text-[var(--ink-muted)] italic flex items-center justify-between gap-2">
+                <span>No powers match the current filter.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGrimoireSearch('');
+                    setGrimoireVisibilityFilter('all');
+                    setGrimoireTypeFilter('all');
+                  }}
+                  className="text-[var(--accent)] font-semibold hover:underline cursor-pointer"
+                >
+                  Clear Filters
+                </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {(character.powers || []).map((rawPwr) => {
+              <div className="divide-y divide-[var(--border-line)]">
+                {displayedGrimoirePowers.map((rawPwr) => {
                   const pwr = resolveCharPowerEntry(rawPwr);
+                  const isExpanded = editingPowerId === pwr.id;
+                  const onMainSheet = pwr.showOnMainSheet !== false;
                   const isAptOnly = Boolean(pwr.limitationsText && /Aptitude Only/i.test(pwr.limitationsText));
                   const normAttr = normalizePowerAttrSource(pwr.attrSource);
                   const baseAttrTag = formatPowerAttrLabel(normAttr);
@@ -12780,250 +13201,233 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                   const rollAttrKey: CharAttrKey =
                     pwr.rollAttr || (normAttr !== 'item_pow' ? normAttr : 'POW');
                   const rollTarget = resolvePowerRollTarget(pwr, rollAttrKey, pwr.powerLevel);
-                  const pwrMods = pwr.statModifiers || [];
+                  const pwrMods = Array.isArray(pwr.statModifiers) ? pwr.statModifiers : [];
                   const pwrModsActive = pwr.modsActive !== false;
+                  const isExpandedRules = getPowerRulesMode(pwr) === 'expansion';
+                  const playSummary = formatPowerPlaySummary(pwr);
                   return (
-                  <div
-                    key={pwr.id}
-                    className={`border p-2.5 space-y-1.5 text-xs ${
-                      editingPowerId === pwr.id
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border-line)] bg-[var(--bg-well)]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm text-[var(--ink-main)] truncate flex flex-wrap items-center gap-1.5">
-                          <span className="truncate">{pwr.name}</span>
-                          {pwr.visibleLabel && (
-                            <span
-                              className={`text-[10px] px-1.5 py-0.5 border font-semibold shrink-0 ${
-                                pwr.visibleLabel === 'Invisible'
-                                  ? 'bg-[var(--ok-soft)]/50 text-[var(--ok)] border-[var(--ok)]/40'
-                                  : 'bg-[var(--warn-soft)]/60 text-[var(--warn)] border-[var(--warn)]/40'
-                              }`}
-                            >
-                              {pwr.visibleLabel}
-                            </span>
-                          )}
-                          {pwr.sourceBuildId && (
-                            <span
-                              className="text-[10px] px-1.5 py-0.5 bg-[var(--bg-surface)] border border-[var(--accent)]/40 text-[var(--accent)] font-normal shrink-0"
-                              title={`Local copy of library power "${pwr.sourceBuildName || pwr.name}". Edits stay on this character.`}
-                            >
-                              Local Variant
-                            </span>
-                          )}
+                    <div
+                      key={pwr.id}
+                      className={isExpanded ? 'bg-[var(--bg-well)]/35' : 'hover:bg-[var(--bg-well)]/30'}
+                    >
+                      {/* Compact single-line/two-line grimoire row */}
+                      <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingPowerId(isExpanded ? null : pwr.id)}
+                            className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer shrink-0"
+                            title={isExpanded ? 'Collapse editor' : 'Expand live editor'}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4 text-[var(--accent)]" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openQuickRoll({
+                                mode: 'corps_test',
+                                label: `Power: ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`})`,
+                                level: rollTarget.level,
+                                difficulty: pwr.difficulty || 4,
+                                skillKey: rollTarget.skillKey,
+                              })
+                            }
+                            title={rollTarget.boundLabel ? `Roll using ${rollTarget.boundLabel}` : `Roll ${pwr.name}`}
+                            className="p-1 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
+                          >
+                            <Dices className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingPowerId(isExpanded ? null : pwr.id)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <div className="flex flex-wrap items-baseline gap-x-2">
+                              <span className="font-bold text-[13px] text-[var(--ink-main)] truncate">
+                                {pwr.name}
+                              </span>
+                              <span className="text-[10.5px] font-mono-num text-[var(--accent)]">
+                                {pwr.category} · {attrTag} {pwr.powerLevel} · {pwr.apCost > 0 ? `${pwr.apCost}AP/` : ''}{pwr.spCost}SP
+                                {isExpandedRules ? ' · Expanded' : ''}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                              {playSummary}
+                              {pwr.visibleLabel ? ` · ${pwr.visibleLabel}` : ''}
+                              {pwr.religiousMagicDiff ? ` · Rel. Diff ${pwr.religiousMagicDiff}` : ''}
+                            </div>
+                          </button>
                         </div>
-                        <div className="text-[11px] text-[var(--accent)] font-mono-num flex flex-wrap items-center gap-x-1.5">
-                          <span>
-                            {pwr.category} · {isAptOnly ? `${attrTag} ${pwr.powerLevel}` : `Eff. ${attrTag} ${pwr.powerLevel}`} · Diff {pwr.difficulty || 4} ·{' '}
-                            {pwr.apCost > 0 ? `${pwr.apCost} AP / ` : ''}{pwr.spCost} SP
-                          </span>
-                          {pwr.religiousMagicDiff ? (
-                            <span className="text-[var(--warn)] font-semibold">
-                              · Rel. Diff {pwr.religiousMagicDiff}
-                            </span>
-                          ) : null}
-                          {pwr.focusCostCr ? (
-                            <span className="text-[var(--ink-muted)]">
-                              · Focus {pwr.focusCostCr.toLocaleString()} Cr
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openQuickRoll({
-                              mode: 'corps_test',
-                              label: `Power: ${pwr.name} (${rollTarget.boundLabel || `${attrTag} ${pwr.powerLevel}`})`,
-                              level: rollTarget.level,
-                              difficulty: pwr.difficulty || 4,
-                              skillKey: rollTarget.skillKey,
-                            })
-                          }
-                          title={rollTarget.boundLabel ? `Roll using ${rollTarget.boundLabel}` : `Roll ${pwr.name}`}
-                          className="px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Dices className="w-3 h-3" /> Roll
-                        </button>
-                        {!isLocked && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setPowerModModalId(pwr.id)}
-                              title="Attach or edit characteristic/stat modifiers on this power"
-                              className={`px-2 py-1 text-[11px] border cursor-pointer ${
-                                pwrMods.length > 0
-                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
-                              }`}
-                            >
-                              Stats{pwrMods.length > 0 ? ` (${pwrMods.length})` : ''}
-                            </button>
-                            {pwrMods.length > 0 && (
+
+                        <div className="flex flex-wrap items-center gap-1 shrink-0">
+                          {!isLocked && (
+                            <>
                               <button
                                 type="button"
-                                onClick={() => handleTogglePowerModsActive(pwr.id)}
-                                title="Toggle whether this power's attached stat modifiers are active"
-                                className={`px-1.5 py-1 text-[10px] font-bold border cursor-pointer ${
-                                  pwrModsActive
-                                    ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok-soft)]/40'
-                                    : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-surface)]'
+                                onClick={() => handleTogglePowerShowOnMainSheet(pwr.id)}
+                                title={
+                                  onMainSheet
+                                    ? 'Shown on Main Sheet — click to keep in Powers tab grimoire only'
+                                    : 'Hidden from Main Sheet — click to show on Main Sheet'
+                                }
+                                className={`px-2 py-1 text-[10.5px] border inline-flex items-center gap-1 cursor-pointer ${
+                                  onMainSheet
+                                    ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/50 text-[var(--accent)] font-semibold'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
                                 }`}
                               >
-                                {pwrModsActive ? 'Active' : 'Off'}
+                                {onMainSheet ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                <span>{onMainSheet ? 'Main Sheet' : 'Grimoire'}</span>
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCreatingLocalPower(false);
-                                setEditingPowerId(pwr.id);
-                              }}
-                              title="Edit local character variant without changing the Powers Library"
-                              className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
-                            >
-                              Edit Variant
-                            </button>
-                            {onSavePowerBuild && (
                               <button
                                 type="button"
-                                onClick={() => void handleExportCharPowerToLibrary(pwr, user ? 'cloud' : 'local')}
-                                title={`Save this local variant as a reusable power in your ${user ? 'Cloud' : 'Local'} Powers Forge Library`}
-                                className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer"
+                                onClick={() => setPowerModModalId(pwr.id)}
+                                title="Attach or edit characteristics, attacks, movement, or custom stats on this power"
+                                className={`px-2 py-1 text-[10.5px] border cursor-pointer ${
+                                  pwrMods.length > 0
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
+                                }`}
                               >
-                                Save to Library
+                                Stats{pwrMods.length > 0 ? ` (${pwrMods.length})` : ''}
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCharacterPower(pwr.id)}
-                              className="px-2 py-1 text-[11px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
-                            >
-                              Remove
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-[11px] text-[var(--ink-main)]">
-                      <strong>Effect:</strong> {pwr.baseEffect}
-                    </div>
-                    <div className="text-[11px] text-[var(--ink-muted)] font-mono-num">
-                      {pwr.rangeLabel} · {pwr.areaLabel} · {pwr.durationLabel} · {pwr.activationLabel}
-                    </div>
-                    {pwr.categoryBreakdown && (
-                      <div className="text-[10.5px] text-[var(--ink-muted)] font-mono-num bg-[var(--bg-surface)] border border-[var(--border-line)] px-2 py-1">
-                        <strong className="font-sans text-[var(--ink-main)]">6-Category SP:</strong> {pwr.categoryBreakdown}
-                      </div>
-                    )}
-                    {rollTarget.boundLabel && (
-                      <div className="text-[10.5px] text-[var(--accent)]">
-                        <strong>Bound Roll Skill:</strong> {rollTarget.boundLabel}
-                      </div>
-                    )}
-                    {pwrMods.length > 0 && (
-                      <div className={`flex flex-wrap items-center gap-1 text-[10.5px] ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
-                        <span className="font-semibold text-[var(--ink-muted)]">Stat Mods:</span>
-                        {pwrMods.map((m) => (
-                          <span
-                            key={m.id}
-                            className="px-1.5 py-0.5 border border-[var(--accent)]/40 bg-[var(--bg-surface)] text-[var(--ink-main)] font-mono-num"
-                          >
-                            {formatTraitModChip(m)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {Array.isArray(pwr.conditionalStates) && pwr.conditionalStates.length > 1 && (
-                      <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] divide-y divide-[var(--border-line)] text-[10.5px]">
-                        <div className="px-2 py-0.5 bg-[var(--bg-well)] font-semibold text-[var(--ink-muted)]">
-                          Conditional States ({pwr.conditionalStates.length})
+                              {pwrMods.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleTogglePowerModsActive(pwr.id)}
+                                  title="Toggle whether this power's attached characteristics are currently active"
+                                  className={`px-1.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                                    pwrModsActive
+                                      ? 'border-[var(--ok)] text-[var(--ok)] bg-[var(--ok-soft)]/40'
+                                      : 'border-[var(--border-line)] text-[var(--ink-muted)] bg-[var(--bg-surface)]'
+                                  }`}
+                                >
+                                  {pwrModsActive ? 'ON' : 'OFF'}
+                                </button>
+                              )}
+                              {onSavePowerBuild && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleExportCharPowerToLibrary(pwr, user ? 'cloud' : 'local')}
+                                  title={`Save a reusable template copy to your ${user ? 'Cloud' : 'Local'} Powers Forge`}
+                                  className="px-2 py-1 text-[10.5px] border border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink-main)] cursor-pointer"
+                                >
+                                  Save to Forge
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setEditingPowerId(isExpanded ? null : pwr.id)}
+                                className={`px-2 py-1 text-[10.5px] border cursor-pointer ${
+                                  isExpanded
+                                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                                    : 'border-[var(--border-line)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                }`}
+                              >
+                                {isExpanded ? 'Done' : 'Edit'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCharacterPower(pwr.id)}
+                                title="Delete power from character"
+                                className="p-1 text-[var(--danger)] border border-transparent hover:border-[var(--danger)]/40 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
-                        {pwr.conditionalStates.map((st, sIdx) => (
-                          <div key={`${pwr.id}-tab-cs-${sIdx}`} className="px-2 py-1 flex items-center justify-between gap-2">
-                            <div className="min-w-0" title={st.contextDiffs || undefined}>
-                              <span className="font-semibold text-[var(--ink-main)]">{st.label}:</span>{' '}
-                              <span className="text-[var(--ink-muted)]">{st.effectSummary}</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openQuickRoll({
-                                  mode: 'corps_test',
-                                  label: `${pwr.name} — ${st.label}`,
-                                  level: rollTarget.boundLabel ? rollTarget.level : st.effectivePow,
-                                  difficulty: pwr.difficulty || 4,
-                                  skillKey: rollTarget.skillKey,
-                                })
-                              }
-                              className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0"
+                      </div>
+
+                      {/* Inline attached chips summary when collapsed */}
+                      {!isExpanded && pwrMods.length > 0 && (
+                        <div className={`px-3 pb-2 pl-12 flex flex-wrap gap-1 ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
+                          {pwrMods.map((m) => (
+                            <span
+                              key={m.id}
+                              className="px-1.5 py-0 text-[9.5px] border border-[var(--accent)]/40 bg-[var(--bg-surface)] text-[var(--ink-main)] font-mono-num"
                             >
-                              Roll ({rollTarget.boundLabel ? rollTarget.level : st.effectivePow})
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {pwr.limitationsText && pwr.limitationsText !== 'None' && (
-                      <div className="text-[11px] text-[var(--ink-muted)]">
-                        <strong>Limitations:</strong> {pwr.limitationsText}
-                      </div>
-                    )}
-                    {pwr.notes && (
-                      <div className="text-[11px] text-[var(--ink-muted)] italic border-t border-[var(--border-line)] pt-1">
-                        {pwr.notes}
-                      </div>
-                    )}
-                  </div>
+                              {formatTraitModChip(m, { attrs: derived.effectiveAttrs, powerEffectivePow: pwr.powerLevel })}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Expanded inline live editor (or read-only detail when locked) */}
+                      {isExpanded && (
+                        <div className="border-t border-[var(--border-line)] bg-[var(--bg-canvas)]/60 p-3">
+                          {isLocked ? (
+                            <div className="space-y-2 text-[11px]">
+                              <div className="font-mono-num text-[var(--ink-muted)]">
+                                6-Category: {pwr.categoryBreakdown || '—'}
+                              </div>
+                              <div>
+                                <strong className="text-[var(--ink-main)]">Effect:</strong> {playSummary}
+                              </div>
+                              {pwr.limitationsText && pwr.limitationsText !== 'None' && (
+                                <div className="text-[var(--ink-muted)]">
+                                  <strong className="text-[var(--ink-main)]">Limitations:</strong> {pwr.limitationsText}
+                                </div>
+                              )}
+                              {pwrMods.length > 0 && (
+                                <div className={`flex flex-wrap gap-1 ${pwrModsActive ? '' : 'opacity-50 line-through'}`}>
+                                  {pwrMods.map((m) => (
+                                    <span
+                                      key={m.id}
+                                      className="px-1.5 py-0.5 border border-[var(--accent)]/40 bg-[var(--bg-surface)] text-[var(--ink-main)] font-mono-num text-[10px]"
+                                    >
+                                      {formatTraitModChip(m, { attrs: derived.effectiveAttrs, powerEffectivePow: pwr.powerLevel })}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {pwr.notes && (
+                                <div className="text-[var(--ink-muted)] italic">{pwr.notes}</div>
+                              )}
+                            </div>
+                          ) : (
+                            <PowerBuilderPanel
+                              key={pwr.id}
+                              mode="dossier-live"
+                              characterPow={derived.effectiveAttrs.POW}
+                              characterAttrs={derived.effectiveAttrs}
+                              sheetSkillOptions={sheetSkillOptions}
+                              editingEntry={pwr}
+                              isCloudSignedIn={Boolean(user)}
+                              onLiveChange={handleLiveUpdateCharacterPower}
+                              onOpenAttachModal={() => setPowerModModalId(pwr.id)}
+                              onSaveToLibrary={
+                                onSavePowerBuild
+                                  ? (inp, res, mode, target) =>
+                                      void handleSavePowerVariantToLibrary(inp, res, mode, target)
+                                  : undefined
+                              }
+                              onNotify={onNotify}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
             )}
           </div>
 
-          {/* Local Variant Editor (only shown when editing an assigned power or creating a local-only power) */}
-          {!isLocked && (editingPowerEntry || creatingLocalPower) && (
-            <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3.5">
-              <PowerBuilderPanel
-                characterPow={derived.effectiveAttrs.POW}
-                characterAttrs={derived.effectiveAttrs}
-                sheetSkillOptions={sheetSkillOptions}
-                editingEntry={editingPowerEntry}
-                isCloudSignedIn={Boolean(user)}
-                onSaveToLibrary={
-                  onSavePowerBuild
-                    ? (inp, res, mode, target) => void handleSavePowerVariantToLibrary(inp, res, mode, target)
-                    : undefined
-                }
-                localVariantBanner={
-                  editingPowerEntry
-                    ? `Editing Local Variant for ${character.name || 'this character'} — Changes saved to character only affect this sheet. Use "Save Local / Cloud" to also export this variant into your Powers Forge Library.`
-                    : `Creating a Local Power for ${character.name || 'this character'} — You can apply it to this character or also save it directly into your Powers Forge Library.`
-                }
-                onSaveToCharacter={handleSaveCharacterPower}
-                onCancel={() => {
-                  setEditingPowerId(null);
-                  setCreatingLocalPower(false);
-                }}
-                onNotify={onNotify}
-              />
-            </div>
-          )}
-
-          {/* Add From Powers Library */}
+          {/* Import Pre-Made Templates from Standalone Powers Forge */}
           {!isLocked && (
-            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
                 <div>
-                  <h3 className="font-bold text-sm text-[var(--ink-main)]">
-                    Add from Powers Library ({libraryPowerBuilds.length})
+                  <h3 className="font-bold text-xs uppercase tracking-wider text-[var(--ink-main)]">
+                    Import from Powers Forge ({libraryPowerBuilds.length})
                   </h3>
                   <p className="text-[11px] text-[var(--ink-muted)]">
-                    Adding a power copies it onto this character so you can customize a local variant without affecting the core library power.
+                    Pre-made templates live in the Powers Forge. Importing copies one onto this character as an independent inherent power.
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -13031,7 +13435,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     type="text"
                     value={powerLibSearch}
                     onChange={(e) => setPowerLibSearch(e.target.value)}
-                    placeholder="Filter Powers Library..."
+                    placeholder="Filter Forge templates..."
                     className="px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[var(--ink-main)] w-48"
                   />
                   {onOpenPowersForge && (
@@ -13047,10 +13451,10 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
               </div>
 
               {filteredLibraryPowers.length === 0 ? (
-                <div className="p-4 text-center text-xs text-[var(--ink-muted)] border border-dashed border-[var(--border-line)]">
+                <div className="p-3 text-center text-xs text-[var(--ink-muted)] border border-dashed border-[var(--border-line)]">
                   {libraryPowerBuilds.length === 0
-                    ? 'No saved powers in your Powers Library yet. Open the Powers Forge tab at the top to design and save reusable powers.'
-                    : 'No library powers match that search.'}
+                    ? 'No saved templates in the Powers Forge yet. Open the Powers Forge tab at the top to design reusable powers.'
+                    : 'No Forge templates match that search.'}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -13060,7 +13464,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                     return (
                       <div
                         key={`${b.storage}-${b.id}`}
-                        className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2.5 flex flex-col justify-between gap-2 text-xs"
+                        className="border border-[var(--border-line)] bg-[var(--bg-well)] p-2 flex flex-col justify-between gap-1.5 text-xs"
                       >
                         <div className="space-y-0.5">
                           <div className="flex items-center justify-between gap-1">
@@ -13071,16 +13475,17 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
                           </div>
                           <div className="text-[10px] font-mono-num text-[var(--ink-muted)]">
                             {calc.typeDef.shortLabel} ·{' '}
-                            {calc.aptitudeOnly ? `${calc.attrLabel} Apt ${calc.effectivePow}` : `Eff. ${calc.attrLabel} ${calc.effectivePow}`} · {b.folder || 'Powers'}
+                            {calc.aptitudeOnly ? `${calc.attrLabel} Apt ${calc.effectivePow}` : `Eff. ${calc.attrLabel} ${calc.effectivePow}`}
+                            {parsed.rulesMode === 'expansion' ? ' · Expanded' : ''}
                           </div>
-                          <div className="text-[11px] text-[var(--ink-main)]">{calc.effectSummary}</div>
+                          <div className="text-[11px] text-[var(--ink-main)] truncate">{calc.effectSummary}</div>
                         </div>
                         <button
                           type="button"
                           onClick={() => handleAddLibraryPowerCopy(b)}
                           className="w-full py-1 px-2 text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 inline-flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <Plus className="w-3 h-3" /> Add Local Copy to Sheet
+                          <Plus className="w-3 h-3" /> Import to Character
                         </button>
                       </div>
                     );
@@ -13642,6 +14047,7 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             open
             trait={targetTrait}
             kindLabel={isDisad ? 'Disadvantage' : 'Advantage'}
+            charAttrs={derived.effectiveAttrs}
             onSave={(modifiers, highlightColor) => {
               updAdvDisad(targetTrait.id, { modifiers, highlightColor });
               setTraitModModalId(null);
@@ -13662,18 +14068,40 @@ export const CharacterSheetView: React.FC<CharacterSheetViewProps> = ({
             trait={{
               id: targetPower.id,
               name: targetPower.name,
-              modifiers: targetPower.statModifiers,
-              highlightColor: targetPower.highlightColor || '#8b5cf6',
+              modifiers: Array.isArray(targetPower.statModifiers) ? targetPower.statModifiers : [],
+              highlightColor: targetPower.highlightColor || '#6d28d9',
             }}
             kindLabel="Power"
-            onSave={(statModifiers, highlightColor) => {
+            charAttrs={derived.effectiveAttrs}
+            powerEffectivePow={targetPower.powerLevel}
+            onSave={(rawMods, highlightColor) => {
+              const cleanMods = Array.isArray(rawMods) ? rawMods : [];
               setCharacter((prev) => ({
                 ...prev,
-                powers: (prev.powers || []).map((p) =>
-                  p.id === targetPower.id
-                    ? { ...p, statModifiers, highlightColor, modsActive: p.modsActive ?? true }
-                    : p
-                ),
+                powers: (prev.powers || []).map((p) => {
+                  if (p.id !== targetPower.id) return p;
+                  let nextPayloadJson = p.payloadJson;
+                  if (p.payloadJson) {
+                    try {
+                      const parsed = JSON.parse(p.payloadJson) as Record<string, unknown>;
+                      nextPayloadJson = JSON.stringify({
+                        ...parsed,
+                        statModifiers: cleanMods,
+                        highlightColor,
+                      });
+                    } catch {
+                      // leave payloadJson unchanged if malformed
+                    }
+                  }
+                  return {
+                    ...p,
+                    statModifiers: cleanMods,
+                    highlightColor,
+                    modsActive: cleanMods.length > 0 ? (p.modsActive ?? true) : p.modsActive,
+                    showOnMainSheet: p.showOnMainSheet !== false,
+                    payloadJson: nextPayloadJson,
+                  };
+                }),
               }));
               setPowerModModalId(null);
             }}

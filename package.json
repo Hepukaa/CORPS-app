@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build",
+    "build": "vite build && node scripts/prune-node-modules.mjs",
+    "postinstall": "node scripts/prune-node-modules.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
@@ -25,7 +26,10 @@
     "firebase-admin": "^14.7.0"
   },
   "devDependencies": {
+    "@firebase/app": "0.16.7",
+    "@firebase/auth": "1.13.11",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@firebase/firestore": "4.20.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^4.17.21",
@@ -34,7 +38,6 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "eslint": "^10.16.0",
-    "firebase": "^13.4.0",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

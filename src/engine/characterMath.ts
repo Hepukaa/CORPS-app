@@ -71,7 +71,9 @@ export type TraitModTarget =
   | 'soak_abdomen' | 'bt_abdomen'
   | 'soak_lLeg' | 'bt_lLeg'
   | 'soak_rLeg' | 'bt_rLeg'
-  | 'bankCr' | 'incomeCr' | 'goodsCr';
+  | 'bankCr' | 'incomeCr' | 'goodsCr'
+  | 'custom_attack'
+  | 'custom_stat';
 
 export const TRAIT_MOD_TARGET_META: {
   target: TraitModTarget;
@@ -172,6 +174,8 @@ export const TRAIT_MOD_TARGET_META: {
   { target: 'bankCr', label: 'Bank Credits', group: 'Points & Wealth', unit: 'Cr' },
   { target: 'incomeCr', label: 'Monthly Income', group: 'Points & Wealth', unit: 'Cr' },
   { target: 'goodsCr', label: 'Material Goods', group: 'Points & Wealth', unit: 'Cr' },
+  { target: 'custom_attack', label: 'Custom Attack (DV)', shortLabel: 'Custom Attack', group: 'Custom Attacks & Stats', unit: 'DV' },
+  { target: 'custom_stat', label: 'Custom Stat / Ability', shortLabel: 'Custom Stat', group: 'Custom Attacks & Stats' },
 ];
 
 export interface CorpsAttrAspectGroup {
@@ -274,6 +278,14 @@ export function getParentAttrForTarget(target: TraitModTarget): CharAttrKey | nu
   return meta?.parentAttr ?? null;
 }
 
+export type TraitModValueMode = 'fixed' | 'attr' | 'apt' | 'power_pow';
+export type TraitModDamageType = 'NL' | 'LT' | 'Comb';
+
+export interface TraitModEvalContext {
+  attrs?: Partial<Record<CharAttrKey, number>>;
+  powerEffectivePow?: number;
+}
+
 export interface TraitStatModifier {
   id: string;
   target: TraitModTarget;
@@ -282,23 +294,124 @@ export interface TraitStatModifier {
   customLabel?: string;
   /** Allow selecting this specialized attribute attachment for skills (default true for sub-attributes) */
   allowForSkills?: boolean;
+  /** How the numeric value is determined (defaults to 'fixed') */
+  valueMode?: TraitModValueMode;
+  /** Sign multiplier for dynamic valueMode (+1 or -1, defaults to +1) */
+  sign?: 1 | -1;
+  /** Referenced attribute for 'attr' / 'apt' value modes */
+  attrRef?: CharAttrKey;
+  /** Optional flat offset added after sign * base for dynamic value modes */
+  offset?: number;
+  /** Damage type for 'custom_attack' target */
+  damageType?: TraitModDamageType;
+  /** Optional unit label for 'custom_stat' target (e.g. 'm/s', 'AV', 'km') */
+  customUnit?: string;
 }
 
-export function formatTraitModChip(m: TraitStatModifier): string {
+export interface AttachedCustomStatEntry {
+  id: string;
+  kind: 'attack' | 'stat';
+  label: string;
+  value: number;
+  formulaLabel?: string;
+  damageType?: TraitModDamageType;
+  unit?: string;
+  sourceKind: 'trait' | 'power';
+  sourceId: string;
+  sourceName: string;
+  color: string;
+}
+
+export function resolveTraitModifierDelta(
+  m: TraitStatModifier,
+  ctx?: TraitModEvalContext
+): number {
+  if (!m.valueMode || m.valueMode === 'fixed') {
+    return Number(m.delta) || 0;
+  }
+  const sign: 1 | -1 = m.sign === -1 ? -1 : 1;
+  const offset = Number(m.offset) || 0;
+  const attrKey: CharAttrKey = m.attrRef || 'POW';
+  let base = 0;
+  if (m.valueMode === 'power_pow') {
+    base = Number(ctx?.powerEffectivePow ?? ctx?.attrs?.POW ?? 0) || 0;
+  } else if (m.valueMode === 'attr') {
+    base = Number(ctx?.attrs?.[attrKey] ?? 0) || 0;
+  } else if (m.valueMode === 'apt') {
+    base = Math.round((Number(ctx?.attrs?.[attrKey] ?? 0) || 0) / 4);
+  }
+  return Math.round((sign * base + offset) * 1000) / 1000;
+}
+
+export function formatTraitModFormula(m: TraitStatModifier): string {
+  if (!m.valueMode || m.valueMode === 'fixed') {
+    const deltaNum = Number(m.delta) || 0;
+    return deltaNum >= 0 ? `+${deltaNum}` : `${deltaNum}`;
+  }
+  const signChar = m.sign === -1 ? '-' : '+';
+  const attrKey: CharAttrKey = m.attrRef || 'POW';
+  const baseName =
+    m.valueMode === 'power_pow'
+      ? 'Eff. POW'
+      : m.valueMode === 'apt'
+        ? `${attrKey} Apt`
+        : attrKey;
+  const offset = Number(m.offset) || 0;
+  const offsetPart =
+    offset > 0 ? ` + ${offset}` : offset < 0 ? ` - ${Math.abs(offset)}` : '';
+  return `${signChar}${baseName}${offsetPart}`;
+}
+
+export function formatTraitModChip(
+  m: TraitStatModifier,
+  ctx?: TraitModEvalContext
+): string {
   const normalizedTarget: TraitModTarget =
     (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
-  const deltaNum = Number(m.delta) || 0;
-  const signVal = deltaNum > 0 ? `+${deltaNum}` : `${deltaNum}`;
+  const isDynamic = Boolean(m.valueMode && m.valueMode !== 'fixed');
+  const formulaStr = formatTraitModFormula(m);
+  const resolved = ctx ? resolveTraitModifierDelta(m, ctx) : null;
+
+  if (normalizedTarget === 'custom_attack') {
+    const lbl = m.customLabel?.trim() || 'Custom Attack';
+    const dmgType = m.damageType || 'NL';
+    if (isDynamic) {
+      const valText =
+        resolved !== null
+          ? `${resolved} DV [${formulaStr}]`
+          : `${formulaStr} DV`;
+      return `${lbl}: ${valText} (${dmgType})`;
+    }
+    return `${lbl}: ${Number(m.delta) || 0} DV (${dmgType})`;
+  }
+
+  if (normalizedTarget === 'custom_stat') {
+    const lbl = m.customLabel?.trim() || 'Custom Stat';
+    const unitPart = m.customUnit?.trim() ? ` ${m.customUnit.trim()}` : '';
+    if (isDynamic) {
+      const valText =
+        resolved !== null
+          ? `${resolved}${unitPart} [${formulaStr}]`
+          : `${formulaStr}${unitPart}`;
+      return `${lbl}: ${valText}`;
+    }
+    return `${lbl}: ${Number(m.delta) || 0}${unitPart}`;
+  }
+
+  const valPart =
+    isDynamic && resolved !== null
+      ? `${formulaStr} (=${resolved >= 0 ? `+${resolved}` : resolved})`
+      : formulaStr;
   const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === normalizedTarget);
   if (meta?.parentAttr) {
     const aspectName = m.customLabel?.trim() || meta.shortLabel || meta.label;
-    return `${signVal} ${meta.parentAttr} (${aspectName})`;
+    return `${valPart} ${meta.parentAttr} (${aspectName})`;
   }
   if ((normalizedTarget as string) in { STR: 1, AGL: 1, AWR: 1, WIL: 1, HLT: 1, POW: 1 }) {
-    return `${signVal} ${normalizedTarget}${m.customLabel?.trim() ? ` (${m.customLabel.trim()})` : ''}`;
+    return `${valPart} ${normalizedTarget}${m.customLabel?.trim() ? ` (${m.customLabel.trim()})` : ''}`;
   }
   const unit = meta?.unit ? ` ${meta.unit}` : '';
-  return `${signVal}${unit} ${m.customLabel?.trim() || meta?.shortLabel || meta?.label || normalizedTarget}`;
+  return `${valPart}${unit} ${m.customLabel?.trim() || meta?.shortLabel || meta?.label || normalizedTarget}`;
 }
 
 export interface AttrSubAttachment {
@@ -1939,6 +2052,8 @@ export interface CharPowerEntry {
   statModifiers?: TraitStatModifier[];
   highlightColor?: string;
   modsActive?: boolean;
+  /** Whether this power appears on the Main Sheet (defaults to true when undefined) */
+  showOnMainSheet?: boolean;
 }
 
 export interface PermanentInjuryEntry {
@@ -2810,6 +2925,7 @@ export interface CharDerived {
   materialGoodsCr: number;
   maxLoanedGoodsCr: number;
   totalEquipmentCostCr: number;
+  attachedCustomStats: AttachedCustomStatEntry[];
 }
 
 export function calcItemTotalMassKg(it: CharEquipmentItem): number {
@@ -2837,17 +2953,42 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     allowForSkills: boolean;
   }> = [];
 
+  const attachedCustomStats: AttachedCustomStatEntry[] = [];
+
   const pushModifier = (
     sourceKind: 'trait' | 'power',
     sourceId: string,
     sourceName: string,
     color: string,
-    m: TraitStatModifier
+    m: TraitStatModifier,
+    resolvedDelta: number
   ) => {
-    const delta = Number(m.delta) || 0;
     const target: TraitModTarget =
       (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
-    if (!target || delta === 0) return;
+    if (!target) return;
+
+    if (target === 'custom_attack' || target === 'custom_stat') {
+      const isDynamic = Boolean(m.valueMode && m.valueMode !== 'fixed');
+      attachedCustomStats.push({
+        id: m.id || `${sourceId}_${target}_${attachedCustomStats.length}`,
+        kind: target === 'custom_attack' ? 'attack' : 'stat',
+        label:
+          m.customLabel?.trim() ||
+          (target === 'custom_attack' ? `${sourceName} Attack` : `${sourceName} Stat`),
+        value: resolvedDelta,
+        formulaLabel: isDynamic ? formatTraitModFormula(m) : undefined,
+        damageType: target === 'custom_attack' ? (m.damageType || 'NL') : undefined,
+        unit: target === 'custom_stat' ? (m.customUnit?.trim() || undefined) : 'DV',
+        sourceKind,
+        sourceId,
+        sourceName,
+        color,
+      });
+      return;
+    }
+
+    const delta = resolvedDelta;
+    if (delta === 0) return;
     const cur = traitMods[target];
     const srcEntry = {
       traitId: sourceId,
@@ -2894,17 +3035,82 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     }
   };
 
+  interface RawModItem {
+    sourceKind: 'trait' | 'power';
+    sourceId: string;
+    sourceName: string;
+    color: string;
+    mod: TraitStatModifier;
+    powerEffectivePow?: number;
+  }
+
+  const allRawMods: RawModItem[] = [];
   for (const ad of ch.advDisads || []) {
     const color = ad.highlightColor || DEFAULT_TRAIT_HIGHLIGHT_COLOR;
     for (const m of ad.modifiers || []) {
-      pushModifier('trait', ad.id, ad.name || 'Trait', color, m);
+      allRawMods.push({
+        sourceKind: 'trait',
+        sourceId: ad.id,
+        sourceName: ad.name || 'Trait',
+        color,
+        mod: m,
+      });
     }
   }
   for (const p of ch.powers || []) {
     if (p.modsActive === false) continue;
     const color = p.highlightColor || '#8b5cf6';
     for (const m of p.statModifiers || []) {
-      pushModifier('power', p.id, p.name || 'Power', color, m);
+      allRawMods.push({
+        sourceKind: 'power',
+        sourceId: p.id,
+        sourceName: p.name || 'Power',
+        color,
+        mod: m,
+        powerEffectivePow: Number(p.powerLevel) || undefined,
+      });
+    }
+  }
+
+  // Pass 1: Fixed modifiers
+  for (const item of allRawMods) {
+    if (!item.mod.valueMode || item.mod.valueMode === 'fixed') {
+      pushModifier(
+        item.sourceKind,
+        item.sourceId,
+        item.sourceName,
+        item.color,
+        item.mod,
+        Number(item.mod.delta) || 0
+      );
+    }
+  }
+
+  // Compute Pass-1 effective attributes so dynamic modifiers evaluate cleanly without circularity
+  const pass1Attrs: Record<CharAttrKey, number> = {
+    STR: Math.max(0, Math.round((Number(ch.attrs.STR) || 0) + traitOnlyAttrDelta.STR + powerAttrDelta.STR)),
+    AGL: Math.max(0, Math.round((Number(ch.attrs.AGL) || 0) + traitOnlyAttrDelta.AGL + powerAttrDelta.AGL)),
+    AWR: Math.max(0, Math.round((Number(ch.attrs.AWR) || 0) + traitOnlyAttrDelta.AWR + powerAttrDelta.AWR)),
+    WIL: Math.max(0, Math.round((Number(ch.attrs.WIL) || 0) + traitOnlyAttrDelta.WIL + powerAttrDelta.WIL)),
+    HLT: Math.max(0, Math.round((Number(ch.attrs.HLT) || 0) + traitOnlyAttrDelta.HLT + powerAttrDelta.HLT)),
+    POW: Math.max(0, Math.round((Number(ch.attrs.POW) || 0) + traitOnlyAttrDelta.POW + powerAttrDelta.POW)),
+  };
+
+  // Pass 2: Dynamic modifiers (Attribute, Aptitude, or Effective POW scaling)
+  for (const item of allRawMods) {
+    if (item.mod.valueMode && item.mod.valueMode !== 'fixed') {
+      const resolved = resolveTraitModifierDelta(item.mod, {
+        attrs: pass1Attrs,
+        powerEffectivePow: item.powerEffectivePow,
+      });
+      pushModifier(
+        item.sourceKind,
+        item.sourceId,
+        item.sourceName,
+        item.color,
+        item.mod,
+        resolved
+      );
     }
   }
   const getMod = (t: TraitModTarget): number => traitMods[t]?.total ?? 0;
@@ -4010,6 +4216,7 @@ export function calcCharacter(ch: CorpsCharacter, carryAdjust?: PartyCarryAdjust
     materialGoodsCr,
     maxLoanedGoodsCr,
     totalEquipmentCostCr,
+    attachedCustomStats,
   };
 }
 

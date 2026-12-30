@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -58,11 +58,9 @@ import {
 import {
   CharAttrKey,
   CharPowerEntry,
-  TRAIT_MOD_TARGET_META,
   TraitModTarget,
   TraitStatModifier,
   formatTraitModChip,
-  getParentAttrForTarget,
 } from '../engine/characterMath';
 import { CompactNumInput } from './FormFields';
 import { AttributeAspectPicker } from './AttributeAspectPicker';
@@ -114,6 +112,12 @@ interface PowerBuilderPanelProps {
   onNotify?: (msg: string) => void;
   /** Optional modal wrapper flag */
   isModal?: boolean;
+  /** 'forge' (standalone pre-made builder) or 'dossier-live' (inherent character power live editor) */
+  mode?: 'forge' | 'dossier-live';
+  /** Called live on every edit when mode === 'dossier-live' */
+  onLiveChange?: (entry: CharPowerEntry) => void;
+  /** Opens unified TraitModifierModal from Section 5 when provided */
+  onOpenAttachModal?: () => void;
 }
 
 const SixCategoryEditor: React.FC<{
@@ -214,9 +218,10 @@ const ModifierBlockEditor: React.FC<{
   mods: PowerModifierBlock;
   isBase: boolean;
   usableOnOthers: boolean;
+  rulesMode?: 'core' | 'expansion';
   sheetSkillOptions?: PowerSheetSkillOption[];
   onChange: (next: PowerModifierBlock) => void;
-}> = ({ mods, isBase, usableOnOthers, sheetSkillOptions, onChange }) => {
+}> = ({ mods, isBase, usableOnOthers, rulesMode = 'core', sheetSkillOptions, onChange }) => {
   const [subTab, setSubTab] = useState<'prep' | 'general' | 'focus' | 'custom'>('prep');
   const [newCause, setNewCause] = useState('');
   const [newPrevent, setNewPrevent] = useState('');
@@ -332,7 +337,11 @@ const ModifierBlockEditor: React.FC<{
               >
                 <option value="none">None (0 SP)</option>
                 <option value="one">Gestures OR Vocalization (−1 SP)</option>
-                <option value="both">Gestures AND Vocalization (−2 SP)</option>
+                <option value="both">
+                  {rulesMode === 'expansion'
+                    ? 'Gestures AND Vocalization (−2 SP · Exp. p. 25)'
+                    : 'Gestures AND Vocalization (−1 SP cap · Core p. 96)'}
+                </option>
               </select>
             </label>
           </div>
@@ -1194,7 +1203,15 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   onCancel,
   onNotify,
   isModal = false,
+  mode = 'forge',
+  onLiveChange,
+  onOpenAttachModal,
 }) => {
+  const isDossierLive = mode === 'dossier-live';
+  const [showForgeAttachPicker, setShowForgeAttachPicker] = useState(false);
+  const onLiveChangeRef = useRef(onLiveChange);
+  onLiveChangeRef.current = onLiveChange;
+
   const resolveCharAttr = (src: PowerAttrSource): number | null => {
     const norm = normalizePowerAttrSource(src);
     if (norm === 'item_pow') return null;
@@ -1216,27 +1233,31 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     });
   };
 
+  const buildInputFromEntry = (entry: CharPowerEntry): PowerBuilderInput => {
+    const parsed = charEntryToPowerInput(entry);
+    if (parsed) return parsed;
+    return normalizePowerInput({
+      ...DEFAULT_POWER_INPUT,
+      name: entry.name,
+      attrSource: normalizePowerAttrSource(entry.attrSource),
+      powLevel: Math.max(1, entry.powerLevel || resolveCharAttr(entry.attrSource || 'POW') || 5),
+      baseDifficulty: entry.difficulty || 4,
+      notes: entry.notes || '',
+      statModifiers: Array.isArray(entry.statModifiers) ? entry.statModifiers : [],
+      highlightColor: entry.highlightColor,
+    });
+  };
+
   const [input, setInput] = useState<PowerBuilderInput>(() => {
     if (editingEntry) {
-      const parsed = charEntryToPowerInput(editingEntry);
-      if (parsed) return parsed;
-      return normalizePowerInput({
-        ...DEFAULT_POWER_INPUT,
-        name: editingEntry.name,
-        attrSource: normalizePowerAttrSource(editingEntry.attrSource),
-        powLevel: Math.max(1, editingEntry.powerLevel || resolveCharAttr(editingEntry.attrSource || 'POW') || 5),
-        baseDifficulty: editingEntry.difficulty || 4,
-        notes: editingEntry.notes || '',
-        statModifiers: editingEntry.statModifiers,
-        highlightColor: editingEntry.highlightColor,
-      });
+      return buildInputFromEntry(editingEntry);
     }
-    if (loadedLibraryInput) {
+    if (!isDossierLive && loadedLibraryInput) {
       const norm = normalizePowerInput(loadedLibraryInput.input);
       const synced = resolveCharAttr(norm.attrSource);
       return synced !== null ? { ...norm, powLevel: synced } : norm;
     }
-    if (draftStorageKey) {
+    if (!isDossierLive && draftStorageKey) {
       try {
         const raw = sessionStorage.getItem(draftStorageKey);
         if (raw) {
@@ -1254,6 +1275,13 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
     return makeBlankInput();
   });
 
+  const lastSyncedEntryIdRef = useRef<string | null>(editingEntry?.id ?? null);
+  const lastExternalModsSigRef = useRef<string>(
+    JSON.stringify({ m: editingEntry?.statModifiers || [], c: editingEntry?.highlightColor || '' })
+  );
+  const lastEmittedSigRef = useRef<string | null>(null);
+  const hasMountedLiveRef = useRef<boolean>(false);
+
   // Paranormal Expansion: Covens, Cults & Sacrifice (Exp. pp. 22–24)
   const [ritualOpen, setRitualOpen] = useState(false);
   const [covenMembers, setCovenMembers] = useState(1);
@@ -1265,15 +1293,15 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   const [expandedMultIds, setExpandedMultIds] = useState<Record<string, boolean>>({});
   const [copyModalOpen, setCopyModalOpen] = useState(false);
 
-  // Persist Powers Forge draft across tab switches
+  // Persist Powers Forge draft across tab switches (never in dossier-live mode)
   useEffect(() => {
-    if (!draftStorageKey || editingEntry) return;
+    if (isDossierLive || !draftStorageKey || editingEntry) return;
     try {
       sessionStorage.setItem(draftStorageKey, JSON.stringify(input));
     } catch {
       // ignore storage quota errors
     }
-  }, [draftStorageKey, editingEntry, input]);
+  }, [isDossierLive, draftStorageKey, editingEntry, input]);
 
   // Explicit clean reset when parent clicks "+ New Blank Power"
   useEffect(() => {
@@ -1284,34 +1312,43 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   }, [blankResetSeq]);
 
   useEffect(() => {
-    if (!editingEntry) return;
-    const parsed = charEntryToPowerInput(editingEntry);
-    if (parsed) {
-      setInput(parsed);
-    } else {
-      setInput(
-        normalizePowerInput({
-          ...DEFAULT_POWER_INPUT,
-          name: editingEntry.name,
-          attrSource: normalizePowerAttrSource(editingEntry.attrSource),
-          powLevel: Math.max(1, editingEntry.powerLevel || resolveCharAttr(editingEntry.attrSource || 'POW') || 5),
-          baseDifficulty: editingEntry.difficulty || 4,
-          notes: editingEntry.notes || '',
-          statModifiers: editingEntry.statModifiers,
-          highlightColor: editingEntry.highlightColor,
-        })
-      );
+    if (!editingEntry) {
+      lastSyncedEntryIdRef.current = null;
+      return;
     }
+    if (isDossierLive) {
+      const extModsSig = JSON.stringify({
+        m: editingEntry.statModifiers || [],
+        c: editingEntry.highlightColor || '',
+      });
+      if (editingEntry.id !== lastSyncedEntryIdRef.current) {
+        lastSyncedEntryIdRef.current = editingEntry.id;
+        lastExternalModsSigRef.current = extModsSig;
+        lastEmittedSigRef.current = null;
+        hasMountedLiveRef.current = false;
+        setInput(buildInputFromEntry(editingEntry));
+        setExpandedMultIds({});
+      } else if (extModsSig !== lastExternalModsSigRef.current) {
+        lastExternalModsSigRef.current = extModsSig;
+        setInput((prev) => ({
+          ...prev,
+          statModifiers: Array.isArray(editingEntry.statModifiers) ? editingEntry.statModifiers : [],
+          highlightColor: editingEntry.highlightColor,
+        }));
+      }
+      return;
+    }
+    setInput(buildInputFromEntry(editingEntry));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingEntry]);
+  }, [editingEntry, isDossierLive]);
 
   useEffect(() => {
-    if (!loadedLibraryInput) return;
+    if (isDossierLive || !loadedLibraryInput) return;
     const norm = normalizePowerInput(loadedLibraryInput.input);
     const synced = resolveCharAttr(norm.attrSource);
     setInput(synced !== null ? { ...norm, powLevel: synced } : norm);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedLibraryInput]);
+  }, [loadedLibraryInput, isDossierLive]);
 
   // Follow the selected character's chosen attribute (STR/AGL/AWR/WIL/HLT/POW), never overwriting standalone item_pow
   useEffect(() => {
@@ -1336,6 +1373,46 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   ]);
 
   const result = useMemo(() => calcCorpsPower(input), [input]);
+
+  // Live auto-sync in dossier-live mode without echo loops
+  useEffect(() => {
+    if (!isDossierLive || !editingEntry || !onLiveChangeRef.current) return;
+    const entry = powerToCharEntry(
+      input,
+      result,
+      editingEntry.id,
+      {
+        sourceBuildId: editingEntry.sourceBuildId,
+        sourceBuildName: editingEntry.sourceBuildName,
+      },
+      {
+        showOnMainSheet: editingEntry.showOnMainSheet ?? true,
+        modsActive: editingEntry.modsActive,
+      }
+    );
+    const sig = `${entry.name}|${entry.highlightColor || ''}|${entry.payloadJson || ''}`;
+    if (!hasMountedLiveRef.current) {
+      hasMountedLiveRef.current = true;
+      lastEmittedSigRef.current = sig;
+      return;
+    }
+    if (sig === lastEmittedSigRef.current) return;
+    lastEmittedSigRef.current = sig;
+    lastExternalModsSigRef.current = JSON.stringify({
+      m: entry.statModifiers || [],
+      c: entry.highlightColor || '',
+    });
+    onLiveChangeRef.current(entry);
+  }, [
+    isDossierLive,
+    input,
+    result,
+    editingEntry?.id,
+    editingEntry?.sourceBuildId,
+    editingEntry?.sourceBuildName,
+    editingEntry?.showOnMainSheet,
+    editingEntry?.modsActive,
+  ]);
 
   const setField = <K extends keyof PowerBuilderInput>(key: K, val: PowerBuilderInput[K]) => {
     setInput((prev) => ({ ...prev, [key]: val }));
@@ -1386,8 +1463,13 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
   const powerCopyOptions = useMemo<ForgeCopyOption[]>(() => {
     const buildFullLines = () => {
       const statModsLine = (input.statModifiers || [])
-        .filter((m) => m && m.target && (Number(m.delta) || 0) !== 0)
-        .map((m) => formatTraitModChip(m))
+        .filter((m) => m && m.target)
+        .map((m) =>
+          formatTraitModChip(m, {
+            attrs: characterAttrs,
+            powerEffectivePow: result.effectivePow,
+          })
+        )
         .join(', ');
       const castSkillOpt = input.modifiers.castingSkillKey
         ? sheetSkillOptions?.find((s) => s.key === input.modifiers.castingSkillKey)
@@ -1475,22 +1557,30 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
       )}
 
       {/* Header & Framework Presets Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-line)]">
-        <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
-          <div className="min-w-0">
-            <h3 className="font-bold text-sm text-[var(--ink-main)] truncate">
-              {editingEntry
-                ? `Edit Local Power Variant — ${editingEntry.name}`
-                : editingLibraryBuildName
-                  ? `Powers Forge — Editing "${editingLibraryBuildName}"`
-                  : 'CORPS 2nd Ed + Rules Expansion Paranormal Power Builder'}
-            </h3>
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              Basic pp. 95–114 &amp; Expansion pp. 23–25 · 6 Categories (12–30 SP) + Full Modifiers + Independent / Fractional Multiples (min 5 SP each).
-            </p>
+      <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] ${isDossierLive ? 'pb-1.5' : 'pb-2'}`}>
+        {!isDossierLive ? (
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
+            <div className="min-w-0">
+              <h3 className="font-bold text-sm text-[var(--ink-main)] truncate">
+                {editingEntry
+                  ? `Edit Local Power Variant — ${editingEntry.name}`
+                  : editingLibraryBuildName
+                    ? `Powers Forge — Editing "${editingLibraryBuildName}"`
+                    : 'CORPS 2nd Ed + Rules Expansion Paranormal Power Builder'}
+              </h3>
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Basic pp. 95–114 &amp; Expansion pp. 23–25 · 6 Categories (12–30 SP) + Full Modifiers + Independent / Fractional Multiples (min 5 SP each).
+              </p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Live Character Editor · Auto-syncs to sheet
+            </span>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-1.5">
           <select
             aria-label="Apply CORPS Framework Preset"
@@ -1688,71 +1778,42 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               <span className="font-mono-num text-[var(--accent)] font-semibold">{result.typeDef.effectFormulaHint}</span>
             </div>
 
-            {(input.powerType === 'add' || input.powerType === 'subtract') && (
-              <div className="border border-[var(--accent)] bg-[var(--accent-soft)]/25 p-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-[var(--ink-main)]">
-                    {input.powerType === 'add'
-                      ? 'Add Power Target — Full Attribute or Specific Aspect'
-                      : 'Subtract Power Target — Full Attribute or Specific Aspect'}
-                  </span>
-                  <span className="text-[10px] font-mono-num text-[var(--ink-muted)]">
-                    Attached Targets: {(input.statModifiers || []).length}
-                  </span>
+            {/* Rules Mode Toggle + Campaign Cost Multiplier, Min 5 SP Order, Damage Mode & Religious Magic */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-line)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                  Rules Mode
+                </span>
+                <div className="inline-flex border border-[var(--border-line)] bg-[var(--bg-well)]">
+                  <button
+                    type="button"
+                    onClick={() => setField('rulesMode', 'core')}
+                    className={`px-2 py-0.5 text-[10.5px] cursor-pointer transition-colors ${
+                      input.rulesMode !== 'expansion'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                        : 'text-[var(--ink-main)] hover:bg-[var(--bg-surface)]'
+                    }`}
+                  >
+                    Core v1.0
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setField('rulesMode', 'expansion')}
+                    className={`px-2 py-0.5 text-[10.5px] cursor-pointer transition-colors border-l border-[var(--border-line)] ${
+                      input.rulesMode === 'expansion'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                        : 'text-[var(--ink-main)] hover:bg-[var(--bg-surface)]'
+                    }`}
+                  >
+                    Rules Expansion
+                  </button>
                 </div>
-                {(input.statModifiers || []).length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {(input.statModifiers || []).map((mod) => (
-                      <span
-                        key={mod.id}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--ink-main)]"
-                      >
-                        <span>{formatTraitModChip(mod)}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setField(
-                              'statModifiers',
-                              (input.statModifiers || []).filter((m) => m.id !== mod.id)
-                            )
-                          }
-                          title="Remove attached target"
-                          className="text-[var(--danger)] hover:opacity-80 cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <AttributeAspectPicker
-                  system="corps"
-                  compact
-                  defaultDelta={
-                    input.powerType === 'subtract'
-                      ? -Math.max(1, Math.round(result.effectivePow))
-                      : Math.max(1, Math.round(result.effectivePow))
-                  }
-                  title={
-                    input.powerType === 'add'
-                      ? 'Pick Attribute or Aspect to Boost'
-                      : 'Pick Attribute or Aspect to Reduce'
-                  }
-                  onAdd={(payload) => {
-                    const nextMod: TraitStatModifier = {
-                      id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-                      target: payload.target as TraitModTarget,
-                      delta: payload.delta,
-                      customLabel: payload.customLabel,
-                      allowForSkills: payload.allowForSkills,
-                    };
-                    setField('statModifiers', [...(input.statModifiers || []), nextMod]);
-                  }}
-                />
+                <span className="text-[10px] text-[var(--ink-muted)]">
+                  Expansion-only powers &amp; options always use Expanded Rules.
+                </span>
               </div>
-            )}
+            </div>
 
-            {/* Campaign Cost Multiplier, Min 5 SP Order, Damage Mode & Religious Magic */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1 border-t border-[var(--border-line)] items-end">
               <div className="sm:col-span-4 space-y-1">
                 <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)] block">
@@ -1891,6 +1952,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               mods={input.modifiers}
               isBase
               usableOnOthers={result.baseEval.effectiveCategories.others}
+              rulesMode={input.rulesMode === 'expansion' ? 'expansion' : 'core'}
               sheetSkillOptions={sheetSkillOptions}
               onChange={(mods) => setField('modifiers', mods)}
             />
@@ -2230,6 +2292,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
                                 mods={m.modifiers}
                                 isBase={false}
                                 usableOnOthers={me.effectiveCategories.others}
+                                rulesMode={input.rulesMode === 'expansion' ? 'expansion' : 'core'}
                                 onChange={(mods) => updateMultiple(m.id, { modifiers: mods })}
                               />
                             </div>
@@ -2243,143 +2306,99 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
             )}
           </div>
 
-          {/* 5. Attached Characteristic / Stat Modifiers (Optional — works like Traits) */}
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1">
+          {/* 5. Attached Characteristics & Custom Stats (Unified summary + modal/toggle editor) */}
+          <div className={`border border-[var(--border-strong)] bg-[var(--bg-surface)] ${isDossierLive ? 'p-2.5' : 'p-3'} space-y-2`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-line)] pb-1.5">
               <div>
                 <span className="font-bold text-xs uppercase tracking-wide block">
-                  5. Attached Characteristic / Stat Modifiers ({(input.statModifiers || []).length})
+                  5. Attached Characteristics &amp; Custom Stats ({(input.statModifiers || []).length})
                 </span>
                 <span className="text-[10.5px] text-[var(--ink-muted)]">
-                  Attach full Attribute boosts or specific Attribute Aspects (e.g. +2 AWR (Sight), -1 STR (Left Arm)). Specific Aspects never change base Attribute totals or Aptitudes.
+                  Fixed bonuses, Attribute/Aptitude/Eff. POW formulas, movement, custom attacks, or custom stats synced directly to the character sheet.
                 </span>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenAttachModal) {
+                    onOpenAttachModal();
+                  } else {
+                    setShowForgeAttachPicker((v) => !v);
+                  }
+                }}
+                className="px-2.5 py-1 text-[11px] font-semibold border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] cursor-pointer shrink-0"
+              >
+                {onOpenAttachModal
+                  ? 'Attach / Edit Characteristics'
+                  : showForgeAttachPicker
+                    ? 'Hide Picker'
+                    : 'Attach / Edit Characteristics'}
+              </button>
             </div>
-            <AttributeAspectPicker
-              system="corps"
-              defaultDelta={input.powerType === 'subtract' ? -1 : 1}
-              title="Pick Attribute, Named Aspect, or Stat Modifier"
-              onAdd={(payload) => {
-                const nextMod: TraitStatModifier = {
-                  id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-                  target: payload.target as TraitModTarget,
-                  delta: payload.delta,
-                  customLabel: payload.customLabel,
-                  allowForSkills: payload.allowForSkills,
-                };
-                setField('statModifiers', [...(input.statModifiers || []), nextMod]);
-              }}
-            />
+
             {(input.statModifiers || []).length === 0 ? (
               <div className="text-[11px] text-[var(--ink-muted)] italic">
-                No attached stat modifiers yet. Click any Attribute above to expand Full Attribute, named Aspects, or Custom Aspect.
+                No characteristics or custom stats attached.
               </div>
             ) : (
-              <div className="space-y-1.5">
-                {(input.statModifiers || []).map((mod) => {
-                  const isAspect = Boolean(getParentAttrForTarget(mod.target));
-                  return (
-                    <div
-                      key={mod.id}
-                      className="p-2 border border-[var(--border-line)] bg-[var(--bg-well)] space-y-1.5"
+              <div className="flex flex-wrap gap-1.5">
+                {(input.statModifiers || []).map((mod) => (
+                  <span
+                    key={mod.id}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[10.5px] font-mono-num border border-[var(--border-line)] bg-[var(--bg-well)] text-[var(--ink-main)]"
+                    style={input.highlightColor ? { borderColor: input.highlightColor } : undefined}
+                  >
+                    <span>
+                      {formatTraitModChip(mod, {
+                        attrs: characterAttrs,
+                        powerEffectivePow: result.effectivePow,
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setField(
+                          'statModifiers',
+                          (input.statModifiers || []).filter((m) => m.id !== mod.id)
+                        )
+                      }
+                      title="Remove attached characteristic"
+                      className="text-[var(--danger)] hover:opacity-75 cursor-pointer"
                     >
-                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--accent)] shrink-0">
-                          {formatTraitModChip(mod)}
-                        </span>
-                        <select
-                          aria-label="Power stat modifier target"
-                          value={mod.target}
-                          onChange={(e) => {
-                            const nextTarget = e.target.value as TraitModTarget;
-                            setField(
-                              'statModifiers',
-                              (input.statModifiers || []).map((m) =>
-                                m.id === mod.id
-                                  ? {
-                                      ...m,
-                                      target: nextTarget,
-                                      allowForSkills: m.allowForSkills ?? Boolean(getParentAttrForTarget(nextTarget)),
-                                    }
-                                  : m
-                              )
-                            );
-                          }}
-                          className="flex-1 min-w-[140px] px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
-                        >
-                          {TRAIT_MOD_TARGET_META.map((t) => (
-                            <option key={t.target} value={t.target}>
-                              {t.group}: {t.label}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="text-[10px] text-[var(--ink-muted)]">±</span>
-                          <CompactNumInput
-                            ariaLabel="Power stat modifier delta"
-                            allowFloat
-                            min={-50}
-                            max={50}
-                            value={mod.delta}
-                            onChange={(v) =>
-                              setField(
-                                'statModifiers',
-                                (input.statModifiers || []).map((m) => (m.id === mod.id ? { ...m, delta: v } : m))
-                              )
-                            }
-                            className="w-16 px-1.5 py-1 bg-[var(--bg-canvas)] border border-[var(--border-line)] font-mono-num text-[11px] text-center"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setField(
-                              'statModifiers',
-                              (input.statModifiers || []).filter((m) => m.id !== mod.id)
-                            )
-                          }
-                          className="px-1.5 py-1 text-[11px] border border-[var(--border-line)] text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer inline-flex items-center justify-center shrink-0"
-                          title="Remove stat modifier"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      {isAspect && (
-                        <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
-                          <input
-                            type="text"
-                            value={mod.customLabel || ''}
-                            onChange={(e) =>
-                              setField(
-                                'statModifiers',
-                                (input.statModifiers || []).map((m) =>
-                                  m.id === mod.id ? { ...m, customLabel: e.target.value } : m
-                                )
-                              )
-                            }
-                            placeholder="Custom label in Attributes panel (optional)…"
-                            className="flex-1 min-w-[150px] px-1.5 py-0.5 bg-[var(--bg-canvas)] border border-[var(--border-line)] text-[11px]"
-                          />
-                          <label className="inline-flex items-center gap-1 cursor-pointer text-[var(--ink-muted)]">
-                            <input
-                              type="checkbox"
-                              checked={mod.allowForSkills !== false}
-                              onChange={(e) =>
-                                setField(
-                                  'statModifiers',
-                                  (input.statModifiers || []).map((m) =>
-                                    m.id === mod.id ? { ...m, allowForSkills: e.target.checked } : m
-                                  )
-                                )
-                              }
-                            />
-                            <span>Usable for Skills</span>
-                          </label>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {!onOpenAttachModal && showForgeAttachPicker && (
+              <div className="pt-1">
+                <AttributeAspectPicker
+                  system="corps"
+                  compact
+                  defaultDelta={input.powerType === 'subtract' ? -1 : 1}
+                  charAttrs={characterAttrs}
+                  powerEffectivePow={result.effectivePow}
+                  showEffectivePowOption
+                  title="Attach Characteristic, Formula, or Custom Stat"
+                  onAdd={(payload) => {
+                    const nextMod: TraitStatModifier = {
+                      id: `pmod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                      target: payload.target as TraitModTarget,
+                      delta: payload.delta,
+                      customLabel: payload.customLabel,
+                      allowForSkills: payload.allowForSkills,
+                      valueMode: payload.valueMode,
+                      sign: payload.sign,
+                      attrRef: payload.attrRef,
+                      offset: payload.offset,
+                      damageType: payload.damageType,
+                      customUnit: payload.customUnit,
+                    };
+                    setField('statModifiers', [...(input.statModifiers || []), nextMod]);
+                  }}
+                />
               </div>
             )}
           </div>
@@ -2403,7 +2422,7 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
 
         {/* RIGHT COLUMN: Live Ledger & Conditional States Summary */}
         <div className="xl:col-span-4 min-w-0 max-w-full space-y-3">
-          <div className="border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-3 space-y-2.5 sticky top-2">
+          <div className={`border-2 border-[var(--accent)] bg-[var(--bg-surface)] ${isDossierLive ? 'p-2.5 space-y-2' : 'p-3 space-y-2.5 sticky top-2'}`}>
             <div className="border-b border-[var(--border-line)] pb-2">
               <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent)]">
                 {result.typeDef.label} · {result.typeDef.refPage}
@@ -2795,8 +2814,8 @@ export const PowerBuilderPanel: React.FC<PowerBuilderPanelProps> = ({
               </div>
             )}
 
-            {/* Character Sheet Apply Button */}
-            {onSaveToCharacter && (
+            {/* Character Sheet Apply Button (standalone Forge only — dossier-live auto-syncs) */}
+            {!isDossierLive && onSaveToCharacter && (
               <button
                 type="button"
                 onClick={handleApplyToCharacter}

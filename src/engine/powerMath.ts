@@ -68,8 +68,8 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     sourceBook: 'Basic',
     refPage: 'Basic p. 104',
     defaultAttr: 'POW',
-    summary: 'Absorbs incoming energy or damage up to Effective POW and converts it into temporary POW or energy.',
-    effectFormulaHint: 'Absorbs up to Eff. POW DV into stored POW',
+    summary: 'Drains target Attribute (except POW), Primary skill, AV, or paranormal power up to Effective POW and substitutes it for your own (does not add).',
+    effectFormulaHint: 'Drains & substitutes Attr/Skill/AV/Power up to Eff. POW',
   },
   {
     id: 'add',
@@ -89,7 +89,7 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     refPage: 'Basic p. 104',
     defaultAttr: 'POW',
     summary: 'Generates a paranormal protective field providing Armor Value (AV) equal to Effective POW.',
-    effectFormulaHint: 'AV = Eff. POW (×2 vs limited damage class)',
+    effectFormulaHint: 'AV = Eff. POW (Soak or split Soak/Blunt)',
   },
   {
     id: 'blast',
@@ -126,17 +126,17 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     label: 'Create',
     shortLabel: 'Create',
     sourceBook: 'Basic',
-    refPage: 'Basic p. 106',
+    refPage: 'Basic p. 105',
     defaultAttr: 'POW',
-    summary: 'Conjures temporary or permanent matter, light, heat, or objects scaled to Effective POW.',
-    effectFormulaHint: 'Creates up to Eff. POW units of matter/energy',
+    summary: 'Conjures matter, objects, or paranormal items scaled to Effective POW (Core: STR lift 5×POW² kg or POW AP/SP; Exp.: POW² AP+SP).',
+    effectFormulaHint: 'Core: 5×POW² kg or POW AP/SP · Exp.: POW² AP+SP',
   },
   {
     id: 'detect',
     label: 'Detect',
     shortLabel: 'Detect',
     sourceBook: 'Basic',
-    refPage: 'Basic p. 106',
+    refPage: 'Basic p. 105',
     defaultAttr: 'AWR',
     summary: 'Paranormal sense for hidden minds, life, substances, magic, radiation, or threats within range.',
     effectFormulaHint: 'Detects target class (AWR vs Range Diff, POW Eff.)',
@@ -146,7 +146,7 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     label: 'Dominate',
     shortLabel: 'Dominate',
     sourceBook: 'Basic',
-    refPage: 'Basic p. 107',
+    refPage: 'Basic p. 106',
     defaultAttr: 'POW',
     summary: 'Controls thoughts, issues mental commands, or overrides target volition (opposed against target WIL/POW).',
     effectFormulaHint: 'Mental control (Eff. POW vs Target WIL/POW)',
@@ -156,7 +156,7 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     label: 'Mental Blast',
     shortLabel: 'Mental Blast',
     sourceBook: 'Basic',
-    refPage: 'Basic p. 107',
+    refPage: 'Basic p. 108',
     defaultAttr: 'AWR',
     summary: 'Direct psychic assault bypassing physical armor; inflicts mental/stun trauma equal to Effective POW.',
     effectFormulaHint: 'Psychic DV = Eff. POW (ignores physical AV)',
@@ -186,10 +186,10 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     label: 'Shapeshift',
     shortLabel: 'Shapeshift',
     sourceBook: 'Basic',
-    refPage: 'Basic p. 109',
+    refPage: 'Basic p. 108',
     defaultAttr: 'POW',
     summary: 'Alters physical appearance, anatomy, or body form/mass using Effective POW.',
-    effectFormulaHint: 'Metamorphosis complexity / ±ceil(Eff. POW/2) Size',
+    effectFormulaHint: 'Core: 1/Attr or minor, 5/major · Exp.: ±1/Size, +5 species/stats',
   },
   {
     id: 'subtract',
@@ -209,7 +209,7 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     refPage: 'Basic p. 109',
     defaultAttr: 'POW',
     summary: 'Exerts remote physical force equal to STR = Effective POW (lift, manipulate, shove, or hurl objects).',
-    effectFormulaHint: 'Remote STR = Eff. POW (Full Load = POW² kg)',
+    effectFormulaHint: 'Remote STR = Eff. POW (Max Lift = 5×POW² kg; excess = m/s)',
   },
   {
     id: 'telepathy',
@@ -250,7 +250,7 @@ export const CORPS_POWER_TYPES: CorpsPowerTypeDef[] = [
     refPage: 'Exp. p. 25',
     defaultAttr: 'AWR',
     summary: 'Raises or lowers temperature of matter/air (pyro- or cryokinesis) scaled by Effective POW.',
-    effectFormulaHint: 'Thermal shift / burn-freeze DV = Eff. POW',
+    effectFormulaHint: '±POW² °C/sec · Living HLT vs POW+3 · Object DV = POW−3',
   },
   // Custom Power
   {
@@ -546,7 +546,7 @@ export type PowerAreaMode = 'radius' | 'surround_to_fill' | 'explosion' | 'custo
 export const CORPS_TIME_STEPS: Array<{ step: number; label: string; seconds: number; note?: string }> = [
   { step: 0, label: 'Instant / 1 sec', seconds: 1 },
   { step: 1, label: '4 sec (1 Time Mult)', seconds: 4 },
-  { step: 2, label: '15 sec (Permanent if cumulative)', seconds: 15, note: '15s cumulative = permanent' },
+  { step: 2, label: '15 sec', seconds: 15, note: '15s cumulative = permanent (Basic p. 107)' },
   { step: 3, label: '1 min', seconds: 60 },
   { step: 4, label: '5 min', seconds: 300 },
   { step: 5, label: '20 min', seconds: 1200 },
@@ -614,10 +614,13 @@ export function cloneModifierBlock(m: PowerModifierBlock): PowerModifierBlock {
   };
 }
 
+export type PowerRulesMode = 'core' | 'expansion';
+
 export interface PowerBuilderInput {
   name: string;
   powerType: CorpsPowerType;
   customPowerLabel?: string;
+  rulesMode?: PowerRulesMode;
   /** POW (standard), HLT (Natural paranormal abilities p. 114), or Item/Cyber-Battery POW (p. 112) */
   attrSource: PowerAttrSource;
   /** Base attribute rating used to preview effects & dedicated Item POW AP cost */
@@ -674,6 +677,7 @@ export const DEFAULT_POWER_INPUT: PowerBuilderInput = {
   name: 'Kinetic Blast',
   powerType: 'blast',
   customPowerLabel: '',
+  rulesMode: 'core',
   attrSource: 'pow',
   powLevel: 5,
   campaignCostMultiplier: 1.0,
@@ -1895,7 +1899,7 @@ function normalizeModifierBlock(raw: Partial<PowerModifierBlock> | undefined): P
     similarPowerSp: Math.max(0, Math.min(5, Math.round(Number(raw.similarPowerSp) || 0))),
     similarSchoolPenaltySp: Math.max(
       0,
-      Math.min(5, Math.round(Number(raw.similarSchoolPenaltySp) || 0))
+      Math.min(10, Math.round(Number(raw.similarSchoolPenaltySp) || 0))
     ),
     causesSpecialEffects: Array.isArray(raw.causesSpecialEffects)
       ? raw.causesSpecialEffects.filter((s): s is string => typeof s === 'string')
@@ -2031,6 +2035,7 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
 
   return {
     name: typeof raw.name === 'string' ? raw.name : DEFAULT_POWER_INPUT.name,
+    rulesMode: raw.rulesMode === 'expansion' ? 'expansion' : 'core',
     powerType,
     customPowerLabel: typeof raw.customPowerLabel === 'string' ? raw.customPowerLabel : '',
     attrSource,
@@ -2047,7 +2052,7 @@ export function normalizePowerInput(raw: Partial<PowerBuilderInput> | null | und
     damageMode: raw.damageMode === 'nonlethal' ? 'nonlethal' : 'lethal',
     baseDifficulty: Math.max(1, Math.round(Number(raw.baseDifficulty) || 4)),
     notes: typeof raw.notes === 'string' ? raw.notes : '',
-    statModifiers: Array.isArray(raw.statModifiers) ? raw.statModifiers : undefined,
+    statModifiers: Array.isArray(raw.statModifiers) ? raw.statModifiers : [],
     highlightColor: typeof raw.highlightColor === 'string' ? raw.highlightColor : undefined,
   };
 }
@@ -2068,7 +2073,8 @@ export interface EvaluatedBlockCost {
 export function evaluatePowerBlock(
   categories: SixCategories,
   mods: PowerModifierBlock,
-  isBasePower: boolean
+  isBasePower: boolean,
+  rulesMode: PowerRulesMode = 'core'
 ): EvaluatedBlockCost {
   const warnings: string[] = [];
 
@@ -2156,7 +2162,15 @@ export function evaluatePowerBlock(
   if (mods.gesturesOrVocal === 'one') {
     modifierLines.push({ label: 'Gestures OR Vocalization', delta: -1 });
   } else if (mods.gesturesOrVocal === 'both') {
-    modifierLines.push({ label: 'Gestures AND Vocalization', delta: -2 });
+    const bothDelta = rulesMode === 'expansion' ? -2 : -1;
+    modifierLines.push({
+      label: 'Gestures AND Vocalization',
+      delta: bothDelta,
+      note:
+        rulesMode === 'expansion'
+          ? 'Expanded Rules (Exp. p. 25)'
+          : 'Core v1.0 caps at −1 SP (Basic p. 96)',
+    });
   }
 
   // Target Resistance
@@ -2200,6 +2214,8 @@ export function evaluatePowerBlock(
     Boolean(castDef && castDef.discount > 0) ||
     mods.combatRollEnabled ||
     mods.weaknessRoll !== 'none' ||
+    mods.concTime !== 'none' ||
+    (mods.targetResistLevel > 0 && effectiveCategories.others) ||
     effectiveCategories.ranged;
 
   // General Modifiers
@@ -2211,6 +2227,9 @@ export function evaluatePowerBlock(
     });
   }
   if (mods.preparedTripwire) {
+    if (!effectiveCategories.conscious) {
+      warnings.push('Prepared / Tripwire only works for powers under Conscious control (Basic p. 97).');
+    }
     modifierLines.push({
       label: 'Prepared / Tripwire',
       delta: 5,
@@ -2227,7 +2246,7 @@ export function evaluatePowerBlock(
   }
   if (mods.backfiresOnFail) {
     if (!canFailRoll) {
-      warnings.push('Backfires on failure requires a roll that can fail (Casting Roll, Combat Roll, Ranged AWR, or Weakness roll).');
+      warnings.push('Backfires on failure requires a roll or condition that can fail (Casting Roll, Combat Roll, Concentration, Target Resistance, Ranged AWR, or Weakness roll).');
     } else {
       modifierLines.push({ label: 'Backfires on Failure', delta: -3 });
     }
@@ -2278,7 +2297,7 @@ export function evaluatePowerBlock(
     });
   }
   if (mods.similarSchoolPenaltySp > 0) {
-    const sp = Math.min(5, Math.max(1, Math.round(mods.similarSchoolPenaltySp)));
+    const sp = Math.min(10, Math.max(1, Math.round(mods.similarSchoolPenaltySp)));
     modifierLines.push({
       label: `Similar School Penalty (${mods.similarSchoolPenaltySphere.trim() || mods.similarPowerSphere.trim() || 'Outside Chosen School/Element'})`,
       delta: sp,
@@ -2501,15 +2520,15 @@ function formatEffectForPower(
     case 'mental_blast':
       return `Psychic DV ${effPow} (ignores physical AV)`;
     case 'armor':
-      return `Paranormal AV ${effPow}${input.modifiers.limitedEffectSp > 0 ? ` (AV ${effPow * 2} vs limited)` : ''}`;
+      return `Paranormal AV ${effPow}`;
     case 'telekinesis':
-      return `Remote STR ${effPow} (Full Load ${effPow * effPow} kg)`;
+      return `Remote STR ${effPow} (Max Lift ${effPow * effPow * 5} kg; excess = m/s)`;
     case 'add':
       return `+${effPow} Attribute/Stat boost`;
     case 'subtract':
       return `−${effPow} Target Attribute/Stat penalty`;
     case 'absorb':
-      return `Absorb up to ${effPow} DV into POW`;
+      return `Absorb/substitute up to ${effPow} (Attr/Skill/AV/Power)`;
     case 'block':
       return `Negate powers/effects up to ${effPow}`;
     case 'dominate':
@@ -2527,9 +2546,13 @@ function formatEffectForPower(
     case 'protect':
       return `Protect Rating ${effPow}`;
     case 'create':
-      return `Create up to ${effPow * effPow * 5} kg normal / ${effPow * effPow} AP+SP paranormal (${durationLabel}; −5 POW w/ formula)`;
+      return input.rulesMode === 'expansion'
+        ? `Create up to ${effPow * effPow * 5} kg normal / ${effPow * effPow} AP+SP paranormal (${durationLabel}; −5 POW w/ formula)`
+        : `Create up to ${effPow * effPow * 5} kg (STR ${effPow} lift) or ${effPow} AP/SP (${durationLabel})`;
     case 'shapeshift':
-      return `Shapeshift (${effPow} POW: ±1/Size, +5 species/stats/power, +1 AV or Attr)`;
+      return input.rulesMode === 'expansion'
+        ? `Shapeshift (${effPow} POW: ±1/Size, +5 species/stats/power, +1 AV or Attr)`
+        : `Shapeshift (${effPow} POW: 1/Attr or minor, 5/major; size ×2 = 5/10/20… POW)`;
     case 'alter_probability':
       return `Alter Probability (±${effPow} to any die roll in area before rolling)`;
     case 'thermokinesis':
@@ -2545,7 +2568,7 @@ function formatDurationFromProduct(timeProduct: number, fullTimeCount: number): 
     return CORPS_TIME_STEPS[fullTimeCount].label;
   }
   const secs = roundHalfUp(timeProduct);
-  if (secs < 60) return `${secs} sec${secs >= 15 ? ' (Perm. if cumulative)' : ''}`;
+  if (secs < 60) return `${secs} sec`;
   if (secs < 3600) return `${Number((secs / 60).toFixed(1))} min`;
   if (secs < 86400) return `${Number((secs / 3600).toFixed(1))} hr`;
   return `${Number((secs / 86400).toFixed(1))} days`;
@@ -2600,10 +2623,15 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const aptitudePow = roundHalfUp(sourcePow / 4);
   const basePow = aptitudeOnly ? aptitudePow : sourcePow;
   const warnings: string[] = [];
+  const rulesMode: PowerRulesMode = input.rulesMode === 'expansion' ? 'expansion' : 'core';
 
   // 1. Base Power
-  const baseEval = evaluatePowerBlock(input.categories, input.modifiers, true);
+  const baseEval = evaluatePowerBlock(input.categories, input.modifiers, true, rulesMode);
   warnings.push(...baseEval.warnings);
+
+  if (input.modifiers.sideEffect && basePow < 5) {
+    warnings.push('Side Effect (−1 SP) requires at least 5 POW in the effect to generate 1 point of side effect (Basic p. 98).');
+  }
 
   const baseCostCalc = applyMinAndCampaign(
     baseEval.rawBuiltSp,
@@ -2618,7 +2646,7 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const multiplesEval: EvaluatedMultipleResult[] = input.multiples.map((m) => {
     const effCats = m.inheritCategories ? baseEval.effectiveCategories : m.categories;
     const effMods = m.inheritModifiers ? input.modifiers : m.modifiers;
-    const blockEval = evaluatePowerBlock(effCats, effMods, false);
+    const blockEval = evaluatePowerBlock(effCats, effMods, false, rulesMode);
     const disallowedByAptitudeOnly = m.type === 'power' && input.modifiers.aptitudeOnly;
     if (disallowedByAptitudeOnly) {
       warnings.push(`"${m.label}": Power Multiples are disallowed when "Aptitude Only (−3 SP)" is checked (Basic p. 98).`);
@@ -2706,8 +2734,10 @@ export function calcCorpsPower(rawInput: PowerBuilderInput): PowerBuilderResult 
   const finalApCost = input.attrSource === 'item_pow' ? sourcePow * sourcePow : 0;
 
   // Religious Magic Difficulty (Expansion p. 23 table & Delabar example): ceil(sqrt(ceil((AP + SP) / 2)))
+  // Includes POW AP (= POW²) when the power is not already an item/cyber-battery focus
+  const religiousAp = finalApCost > 0 ? finalApCost : sourcePow * sourcePow;
   const religiousMagicDiff = input.showReligiousDifficulty
-    ? Math.ceil(Math.sqrt(Math.max(1, Math.ceil((finalApCost + finalSpCost) / 2))))
+    ? Math.ceil(Math.sqrt(Math.max(1, Math.ceil((religiousAp + finalSpCost) / 2))))
     : null;
 
   // Focus / Object Enchantment stats (Basic pp. 100–101):
@@ -2991,9 +3021,12 @@ export function powerToCharEntry(
   rawInput: PowerBuilderInput,
   result: PowerBuilderResult,
   existingId?: string,
-  sourceMeta?: { sourceBuildId?: string; sourceBuildName?: string }
+  sourceMeta?: { sourceBuildId?: string; sourceBuildName?: string },
+  options?: { showOnMainSheet?: boolean; modsActive?: boolean }
 ): CharPowerEntry {
   const input = normalizePowerInput(rawInput);
+  const cleanStatMods: TraitStatModifier[] = Array.isArray(input.statModifiers) ? input.statModifiers : [];
+  const syncedInput: PowerBuilderInput = { ...input, statModifiers: cleanStatMods };
   return {
     id: existingId || `pwr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name: input.name.trim() || result.typeDef.shortLabel,
@@ -3020,15 +3053,43 @@ export function powerToCharEntry(
     rollAttr: result.rollAttr,
     rollHint: result.rollHint,
     conditionalStates: result.conditionalStates,
-    statModifiers: input.statModifiers && input.statModifiers.length > 0 ? input.statModifiers : undefined,
+    statModifiers: cleanStatMods,
     highlightColor: input.highlightColor || undefined,
-    modsActive: input.statModifiers && input.statModifiers.length > 0 ? true : undefined,
+    modsActive: options?.modsActive !== undefined ? options.modsActive : (cleanStatMods.length > 0 ? true : undefined),
+    showOnMainSheet: options?.showOnMainSheet !== undefined ? options.showOnMainSheet : true,
     summary: `${result.typeDef.shortLabel} · ${result.effectSummary} · ${result.rangeLabel} · ${result.areaLabel} · ${result.durationLabel}`,
     notes: input.notes.trim() || undefined,
-    payloadJson: JSON.stringify(input),
+    payloadJson: JSON.stringify(syncedInput),
     sourceBuildId: sourceMeta?.sourceBuildId,
     sourceBuildName: sourceMeta?.sourceBuildName,
   };
+}
+
+/**
+ * Compact in-play readout for Main Sheet and Viewer cards (e.g.
+ * "Paranormal AV 3 · 1 day · Self Only · Single Target / 1 Hex · 1 Exert")
+ * without exposing raw (+2)/(+5) power construct tags.
+ */
+export function formatPowerPlaySummary(pwr: CharPowerEntry): string {
+  const rawParts: Array<string | null | undefined> = [
+    pwr.baseEffect,
+    pwr.durationLabel,
+    pwr.rangeLabel,
+    pwr.areaLabel,
+    pwr.activationLabel && pwr.activationLabel !== 'Instant (AWR Init)' ? pwr.activationLabel : null,
+    pwr.exertionCost > 0 ? `${pwr.exertionCost} Exert` : null,
+  ];
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const raw of rawParts) {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(trimmed);
+  }
+  return parts.join(' · ');
 }
 
 /**
@@ -3073,7 +3134,7 @@ export function charEntryToPowerInput(entry: CharPowerEntry): PowerBuilderInput 
       const normalized = normalizePowerInput(parsed);
       return {
         ...normalized,
-        statModifiers: entry.statModifiers ?? normalized.statModifiers,
+        statModifiers: Array.isArray(entry.statModifiers) ? entry.statModifiers : normalized.statModifiers,
         highlightColor: entry.highlightColor ?? normalized.highlightColor,
       };
     }
@@ -3156,7 +3217,18 @@ export function calcCovenCultSacrifice(input: CovenCultSacrificeInput): CovenCul
 
 // ── DUPLICATE POWER DETECTION & CLEANUP HELPERS ──────────────────────────────
 
-function normalizeStatModsForSig(mods?: { target: string; delta: number; customLabel?: string; allowForSkills?: boolean }[]): string {
+function normalizeStatModsForSig(mods?: {
+  target: string;
+  delta: number;
+  customLabel?: string;
+  allowForSkills?: boolean;
+  valueMode?: string;
+  attrRef?: string;
+  sign?: number;
+  offset?: number;
+  damageType?: string;
+  customUnit?: string;
+}[]): string {
   if (!Array.isArray(mods) || mods.length === 0) return '';
   return mods
     .map((m) => ({
@@ -3164,9 +3236,15 @@ function normalizeStatModsForSig(mods?: { target: string; delta: number; customL
       d: Number(m.delta) || 0,
       c: (m.customLabel || '').trim().toLowerCase(),
       s: m.allowForSkills !== false,
+      vm: m.valueMode || 'fixed',
+      ar: m.attrRef || '',
+      sg: m.sign === -1 ? -1 : 1,
+      of: Number(m.offset) || 0,
+      dt: m.damageType || '',
+      cu: (m.customUnit || '').trim().toLowerCase(),
     }))
-    .sort((a, b) => `${a.t}:${a.c}:${a.d}`.localeCompare(`${b.t}:${b.c}:${b.d}`))
-    .map((m) => `${m.t}|${m.d}|${m.c}|${m.s ? 1 : 0}`)
+    .sort((a, b) => `${a.t}:${a.c}:${a.vm}:${a.ar}:${a.d}:${a.of}`.localeCompare(`${b.t}:${b.c}:${b.vm}:${b.ar}:${b.d}:${b.of}`))
+    .map((m) => `${m.t}|${m.d}|${m.c}|${m.s ? 1 : 0}|${m.vm}|${m.ar}|${m.sg}|${m.of}|${m.dt}|${m.cu}`)
     .join(';');
 }
 

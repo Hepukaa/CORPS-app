@@ -5,14 +5,19 @@ import {
   CORPS_ATTR_ASPECT_GROUPS,
   CharAttrKey,
   TRAIT_MOD_TARGET_META,
+  TraitModDamageType,
+  TraitModEvalContext,
   TraitModTarget,
+  TraitModValueMode,
+  TraitStatModifier,
+  formatTraitModChip,
   getParentAttrForTarget,
   isCustomCorpsAspectTarget,
+  resolveTraitModifierDelta,
 } from '../engine/characterMath';
 import {
   ST_ATTR_ASPECT_GROUPS,
   ST_ATTR_KEYS,
-  STAttrKey,
   getSTParentAttrForTarget,
 } from '../engine/spacetimeMath';
 import { CompactNumInput } from './FormFields';
@@ -23,11 +28,20 @@ interface AttributeAspectPickerProps {
   accentColor?: string;
   title?: string;
   compact?: boolean;
+  charAttrs?: Partial<Record<CharAttrKey, number>>;
+  powerEffectivePow?: number;
+  showEffectivePowOption?: boolean;
   onAdd: (payload: {
     target: string;
     delta: number;
     customLabel?: string;
     allowForSkills?: boolean;
+    valueMode?: TraitModValueMode;
+    sign?: 1 | -1;
+    attrRef?: CharAttrKey;
+    offset?: number;
+    damageType?: TraitModDamageType;
+    customUnit?: string;
   }) => void;
 }
 
@@ -41,319 +55,597 @@ const OTHER_CORPS_GROUPS = [
 export const AttributeAspectPicker: React.FC<AttributeAspectPickerProps> = ({
   system = 'corps',
   defaultDelta = 1,
-  accentColor,
-  title = 'Pick Attribute, Aspect, or Stat Modifier',
+  accentColor = 'var(--accent)',
+  title,
   compact = false,
+  charAttrs,
+  powerEffectivePow,
+  showEffectivePowOption = false,
   onAdd,
 }) => {
-  const [selectedPanel, setSelectedPanel] = useState<string>('STR');
-  const [selectedTarget, setSelectedTarget] = useState<string>('STR');
+  const isSt = system === 'spacetime';
+  const [selectedAttr, setSelectedAttr] = useState<string>(isSt ? ST_ATTR_KEYS[0] : 'STR');
+  const [selectedTarget, setSelectedTarget] = useState<string>(isSt ? ST_ATTR_KEYS[0] : 'STR');
   const [delta, setDelta] = useState<number>(defaultDelta);
   const [customLabel, setCustomLabel] = useState<string>('');
+  const [customUnit, setCustomUnit] = useState<string>('');
+  const [damageType, setDamageType] = useState<TraitModDamageType>('LT');
   const [allowForSkills, setAllowForSkills] = useState<boolean>(true);
-  const [expanded, setExpanded] = useState<boolean>(true);
+  const [showOther, setShowOther] = useState<boolean>(false);
+
+  // Dynamic formula state (CORPS only)
+  const [valueMode, setValueMode] = useState<TraitModValueMode>('fixed');
+  const [sign, setSign] = useState<1 | -1>(defaultDelta < 0 ? -1 : 1);
+  const [attrRef, setAttrRef] = useState<CharAttrKey>('POW');
+  const [offset, setOffset] = useState<number>(0);
 
   useEffect(() => {
     setDelta(defaultDelta);
+    setSign(defaultDelta < 0 ? -1 : 1);
   }, [defaultDelta]);
 
-  const otherTargetsByGroup = useMemo(() => {
-    const groups = new Map<string, typeof TRAIT_MOD_TARGET_META>();
-    for (const grpName of OTHER_CORPS_GROUPS) {
-      const items = TRAIT_MOD_TARGET_META.filter((m) => m.group === grpName);
-      if (items.length > 0) groups.set(grpName, items);
+  const evalCtx = useMemo<TraitModEvalContext>(
+    () => ({ attrs: charAttrs, powerEffectivePow }),
+    [charAttrs, powerEffectivePow],
+  );
+
+  const attrKeys = isSt ? (ST_ATTR_KEYS as readonly string[]) : (CHAR_ATTR_KEYS as readonly string[]);
+
+  const activeGroup = useMemo(() => {
+    if (isSt) {
+      return ST_ATTR_ASPECT_GROUPS.find((g) => g.attr === selectedAttr) || ST_ATTR_ASPECT_GROUPS[0];
     }
-    return Array.from(groups.entries());
-  }, []);
+    return CORPS_ATTR_ASPECT_GROUPS.find((g) => g.attr === selectedAttr) || null;
+  }, [isSt, selectedAttr]);
 
-  const currentCorpsGroup = useMemo(() => {
-    if (system !== 'corps' || selectedPanel === 'OTHER') return null;
-    return (
-      CORPS_ATTR_ASPECT_GROUPS.find((g) => g.attr === (selectedPanel as CharAttrKey)) ||
-      CORPS_ATTR_ASPECT_GROUPS[0]
-    );
-  }, [system, selectedPanel]);
-
-  const currentStGroup = useMemo(() => {
-    if (system !== 'spacetime') return null;
-    return (
-      ST_ATTR_ASPECT_GROUPS.find((g) => g.attr === (selectedPanel as STAttrKey)) ||
-      ST_ATTR_ASPECT_GROUPS[0]
-    );
-  }, [system, selectedPanel]);
-
-  const isCustomSelected = useMemo(() => {
-    return selectedTarget.endsWith('_custom');
-  }, [selectedTarget]);
-
-  const activeParentAttr = useMemo(() => {
-    if (system === 'spacetime') {
-      if (ST_ATTR_KEYS.includes(selectedTarget as STAttrKey)) return selectedTarget;
-      return getSTParentAttrForTarget(selectedTarget);
+  const otherCorpsEntries = useMemo(() => {
+    if (isSt) return [];
+    const grouped: { group: string; items: { key: TraitModTarget; label: string; shortLabel: string }[] }[] = [];
+    for (const grp of OTHER_CORPS_GROUPS) {
+      const items = TRAIT_MOD_TARGET_META
+        .filter((m) => m.group === grp)
+        .map((m) => ({
+          key: m.target,
+          label: m.label,
+          shortLabel: m.shortLabel || m.label,
+        }));
+      if (items.length > 0) grouped.push({ group: grp, items });
     }
-    if (CHAR_ATTR_KEYS.includes(selectedTarget as CharAttrKey)) return selectedTarget;
-    return getParentAttrForTarget(selectedTarget as TraitModTarget);
-  }, [system, selectedTarget]);
+    return grouped;
+  }, [isSt]);
 
-  const isSpecificAspect = useMemo(() => {
-    if (system === 'spacetime') {
-      return Boolean(getSTParentAttrForTarget(selectedTarget));
-    }
-    return Boolean(getParentAttrForTarget(selectedTarget as TraitModTarget));
-  }, [system, selectedTarget]);
-
-  const previewLabel = useMemo(() => {
-    const signStr = delta >= 0 ? `+${delta}` : `${delta}`;
-    if (system === 'spacetime') {
-      const group = ST_ATTR_ASPECT_GROUPS.find(
-        (g) => g.attr === (activeParentAttr as STAttrKey)
-      );
-      const opt = group?.options.find((o) => o.target === selectedTarget);
-      if (opt && !opt.isFull) {
-        const lbl = customLabel.trim() || (opt.isCustom ? 'Custom Aspect' : opt.label);
-        return `${signStr} ${opt.parentAttr} (${lbl})`;
-      }
-      return `${signStr} ${selectedTarget}`;
-    }
-    const meta = TRAIT_MOD_TARGET_META.find((t) => t.target === selectedTarget);
-    if (meta?.parentAttr) {
-      const lbl =
-        customLabel.trim() ||
-        (isCustomCorpsAspectTarget(meta.target) ? 'Custom Aspect' : meta.shortLabel || meta.label);
-      return `${signStr} ${meta.parentAttr} (${lbl})`;
-    }
-    const unit = meta?.unit ? ` ${meta.unit}` : '';
-    return `${signStr}${unit} ${customLabel.trim() || meta?.shortLabel || meta?.label || selectedTarget}`;
-  }, [system, delta, activeParentAttr, selectedTarget, customLabel]);
-
-  const handleSelectAttrTab = (attrKey: string) => {
-    setSelectedPanel(attrKey);
-    setExpanded(true);
-    if (attrKey === 'OTHER') {
+  const handleSelectAttrTab = (tab: string) => {
+    setSelectedAttr(tab);
+    if (tab === 'OTHER') {
+      setShowOther(true);
       setSelectedTarget('movement');
+    } else if (tab === 'CUSTOM') {
+      setShowOther(false);
+      setSelectedTarget('custom_attack');
     } else {
-      setSelectedTarget(attrKey);
+      setShowOther(false);
+      setSelectedTarget(tab);
     }
   };
 
-  const handleAddClick = () => {
-    const d = Number(delta);
-    if (!Number.isFinite(d) || d === 0) return;
-    if (isCustomSelected && !customLabel.trim()) return;
+  const isCustomAspect = isSt
+    ? selectedTarget.endsWith('_custom')
+    : isCustomCorpsAspectTarget(selectedTarget as TraitModTarget);
+
+  const isCustomAttack = !isSt && selectedTarget === 'custom_attack';
+  const isCustomStat = !isSt && selectedTarget === 'custom_stat';
+  const isCustomEntry = isCustomAttack || isCustomStat;
+
+  const isAspectOfAttr = isSt
+    ? Boolean(getSTParentAttrForTarget(selectedTarget as any))
+    : Boolean(getParentAttrForTarget(selectedTarget as TraitModTarget));
+
+  const draftMod = useMemo<TraitStatModifier>(() => {
+    const base: TraitStatModifier = {
+      id: 'draft',
+      target: selectedTarget as TraitModTarget,
+      delta,
+      customLabel: customLabel.trim() || undefined,
+      allowForSkills: isAspectOfAttr ? allowForSkills : undefined,
+      valueMode: isSt ? 'fixed' : valueMode,
+      sign: !isSt && valueMode !== 'fixed' ? sign : undefined,
+      attrRef: !isSt && (valueMode === 'attr' || valueMode === 'apt') ? attrRef : undefined,
+      offset: !isSt && valueMode !== 'fixed' ? offset : undefined,
+      damageType: isCustomAttack ? damageType : undefined,
+      customUnit: isCustomStat && customUnit.trim() ? customUnit.trim() : undefined,
+    };
+    return base;
+  }, [
+    selectedTarget,
+    delta,
+    customLabel,
+    isAspectOfAttr,
+    allowForSkills,
+    isSt,
+    valueMode,
+    sign,
+    attrRef,
+    offset,
+    isCustomAttack,
+    damageType,
+    isCustomStat,
+    customUnit,
+  ]);
+
+  const resolvedDynamicVal = useMemo(() => {
+    if (isSt || valueMode === 'fixed') return delta;
+    return resolveTraitModifierDelta(draftMod, evalCtx);
+  }, [isSt, valueMode, delta, draftMod, evalCtx]);
+
+  const canAdd = useMemo(() => {
+    if ((isCustomAspect || isCustomEntry) && !customLabel.trim()) return false;
+    if (!isSt && valueMode !== 'fixed') return true;
+    if (isCustomEntry) return Number.isFinite(delta);
+    return Number.isFinite(delta) && delta !== 0;
+  }, [isCustomAspect, isCustomEntry, customLabel, isSt, valueMode, delta]);
+
+  const previewText = useMemo(() => {
+    if (isSt) {
+      const signStr = delta >= 0 ? `+${delta}` : `${delta}`;
+      const lbl = customLabel.trim()
+        ? customLabel.trim()
+        : activeGroup?.options.find((a) => a.target === selectedTarget)?.label || selectedTarget;
+      return `${signStr} ${lbl}`;
+    }
+    return formatTraitModChip(draftMod, evalCtx);
+  }, [isSt, delta, customLabel, activeGroup, selectedTarget, draftMod, evalCtx]);
+
+  const handleAdd = () => {
+    if (!canAdd) return;
+    const isDynamic = !isSt && valueMode !== 'fixed';
     onAdd({
       target: selectedTarget,
-      delta: d,
+      delta: isDynamic ? resolvedDynamicVal : delta,
       customLabel: customLabel.trim() || undefined,
-      allowForSkills: isSpecificAspect ? allowForSkills : undefined,
+      allowForSkills: isAspectOfAttr ? allowForSkills : undefined,
+      valueMode: isDynamic ? valueMode : undefined,
+      sign: isDynamic ? sign : undefined,
+      attrRef: isDynamic && (valueMode === 'attr' || valueMode === 'apt') ? attrRef : undefined,
+      offset: isDynamic ? offset : undefined,
+      damageType: isCustomAttack ? damageType : undefined,
+      customUnit: isCustomStat && customUnit.trim() ? customUnit.trim() : undefined,
     });
     setCustomLabel('');
+    setCustomUnit('');
   };
 
-  const attrTabKeys: string[] =
-    system === 'spacetime' ? [...ST_ATTR_KEYS] : [...CHAR_ATTR_KEYS];
-
   return (
-    <div className="border border-[var(--border-line)] bg-[var(--bg-canvas)] p-2.5 space-y-2 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)] hover:text-[var(--ink-main)] cursor-pointer"
-        >
-          <Sliders className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span>{title}</span>
-          {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-        </button>
-        <span
-          className="px-1.5 py-0.5 text-[10.5px] font-mono-num font-bold border bg-[var(--bg-surface)]"
-          style={
-            accentColor
-              ? { borderColor: accentColor, color: accentColor }
-              : { borderColor: 'var(--accent)', color: 'var(--accent)' }
-          }
-        >
-          Preview: {previewLabel}
-        </span>
-      </div>
+    <div
+      className="rounded border p-2.5 space-y-2.5"
+      style={{
+        borderColor: 'var(--border-line)',
+        background: 'var(--bg-well)',
+      }}
+    >
+      {title && (
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <Sliders size={12} style={{ color: accentColor }} />
+            {title}
+          </span>
+          <span className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+            Select attribute, aspect, or custom stat
+          </span>
+        </div>
+      )}
 
-      {/* Attribute / Category Selector Tabs */}
-      <div className="flex flex-wrap gap-1">
-        {attrTabKeys.map((ak) => {
-          const isSelected = selectedPanel === ak;
+      {/* Attribute / Category Tab Strip */}
+      <div className="flex flex-wrap items-center gap-1">
+        {attrKeys.map((ak) => {
+          const isActive = selectedAttr === ak;
+          const displayAk = ak;
           return (
             <button
               key={ak}
               type="button"
               onClick={() => handleSelectAttrTab(ak)}
-              className={`px-2 py-1 text-[11px] font-mono-num font-bold border transition-colors cursor-pointer ${
-                isSelected
-                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-              }`}
+              className="px-2 py-1 text-[11px] font-bold rounded border transition-colors"
+              style={{
+                background: isActive ? accentColor : 'var(--bg-surface)',
+                color: isActive ? '#ffffff' : 'var(--ink-main)',
+                borderColor: isActive ? accentColor : 'var(--border-line)',
+              }}
             >
-              {ak}
+              {displayAk}
             </button>
           );
         })}
-        {system === 'corps' && (
-          <button
-            type="button"
-            onClick={() => handleSelectAttrTab('OTHER')}
-            className={`px-2 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
-              selectedPanel === 'OTHER'
-                ? 'border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white'
-                : 'border-[var(--border-line)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--accent-sec)] hover:text-[var(--ink-main)]'
-            }`}
-          >
-            Other Stats (Move / Soak / Combat)
-          </button>
+        {!isSt && (
+          <>
+            <button
+              type="button"
+              onClick={() => handleSelectAttrTab('OTHER')}
+              className="px-2 py-1 text-[11px] font-semibold rounded border transition-colors flex items-center gap-1"
+              style={{
+                background: selectedAttr === 'OTHER' ? accentColor : 'var(--bg-surface)',
+                color: selectedAttr === 'OTHER' ? '#ffffff' : 'var(--ink-muted)',
+                borderColor: selectedAttr === 'OTHER' ? accentColor : 'var(--border-line)',
+              }}
+            >
+              Other Stats (Move / Soak / Combat)
+              {showOther ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectAttrTab('CUSTOM')}
+              className="px-2 py-1 text-[11px] font-semibold rounded border transition-colors"
+              style={{
+                background: selectedAttr === 'CUSTOM' ? accentColor : 'var(--bg-surface)',
+                color: selectedAttr === 'CUSTOM' ? '#ffffff' : 'var(--ink-muted)',
+                borderColor: selectedAttr === 'CUSTOM' ? accentColor : 'var(--border-line)',
+              }}
+            >
+              Custom Attack / Stat
+            </button>
+          </>
         )}
       </div>
 
-      {/* Expandable Nested Sub-Options */}
-      {expanded && (
-        <div className="border border-[var(--border-line)] bg-[var(--bg-surface)] p-2 space-y-2">
-          {selectedPanel === 'OTHER' && system === 'corps' ? (
-            <div className="space-y-1">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                Non-Attribute Body, Combat, Armor &amp; Wealth Stats
+      {/* Aspect / Target Selector Area */}
+      {selectedAttr === 'CUSTOM' && !isSt ? (
+        <div
+          className="rounded border p-2.5 space-y-2"
+          style={{ borderColor: 'var(--border-line)', background: 'var(--bg-surface)' }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedTarget('custom_attack')}
+              className="px-2.5 py-1 text-[11px] font-semibold rounded border transition-colors"
+              style={{
+                background: isCustomAttack ? accentColor : 'var(--bg-well)',
+                color: isCustomAttack ? '#ffffff' : 'var(--ink-main)',
+                borderColor: isCustomAttack ? accentColor : 'var(--border-line)',
+              }}
+            >
+              Custom Attack (DV)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedTarget('custom_stat')}
+              className="px-2.5 py-1 text-[11px] font-semibold rounded border transition-colors"
+              style={{
+                background: isCustomStat ? accentColor : 'var(--bg-well)',
+                color: isCustomStat ? '#ffffff' : 'var(--ink-main)',
+                borderColor: isCustomStat ? accentColor : 'var(--border-line)',
+              }}
+            >
+              Custom Stat / Ability
+            </button>
+          </div>
+
+          {isCustomAttack ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-semibold uppercase tracking-wide mb-0.5" style={{ color: 'var(--ink-muted)' }}>
+                  Attack Name *
+                </label>
+                <input
+                  type="text"
+                  value={customLabel}
+                  onChange={(e) => setCustomLabel(e.target.value)}
+                  placeholder="e.g. Claws, Flame Breath, Tail Swipe"
+                  className="w-full px-2 py-1 text-xs rounded border"
+                  style={{
+                    background: 'var(--bg-surface)',
+                    borderColor: 'var(--border-line)',
+                    color: 'var(--ink-main)',
+                  }}
+                />
               </div>
-              <select
-                aria-label="Select non-attribute stat target"
-                value={selectedTarget}
-                onChange={(e) => setSelectedTarget(e.target.value)}
-                className="w-full px-2 py-1.5 text-xs border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
-              >
-                {otherTargetsByGroup.map(([grp, items]) => (
-                  <optgroup key={grp} label={grp}>
-                    {items.map((it) => (
-                      <option key={it.target} value={it.target}>
-                        {it.label}
-                        {it.unit ? ` (${it.unit})` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wide mb-0.5" style={{ color: 'var(--ink-muted)' }}>
+                  Damage Type
+                </label>
+                <select
+                  value={damageType}
+                  onChange={(e) => setDamageType(e.target.value as TraitModDamageType)}
+                  className="w-full px-2 py-1 text-xs rounded border"
+                  style={{
+                    background: 'var(--bg-surface)',
+                    borderColor: 'var(--border-line)',
+                    color: 'var(--ink-main)',
+                  }}
+                >
+                  <option value="LT">Lethal (LT)</option>
+                  <option value="NL">Non-Lethal (NL)</option>
+                  <option value="Comb">Combination (Comb)</option>
+                </select>
+              </div>
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                <span className="font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                  {currentCorpsGroup?.title || currentStGroup?.title} — Sub-Options &amp; Aspects
-                </span>
-                <span className="text-[var(--ink-muted)]">
-                  {isSpecificAspect
-                    ? 'Aspect only — base Attribute & Aptitude stay unchanged'
-                    : 'Full Attribute — updates base Attribute & Aptitude'}
-                </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-semibold uppercase tracking-wide mb-0.5" style={{ color: 'var(--ink-muted)' }}>
+                  Stat / Ability Name *
+                </label>
+                <input
+                  type="text"
+                  value={customLabel}
+                  onChange={(e) => setCustomLabel(e.target.value)}
+                  placeholder="e.g. Flight Speed, Darkvision, Swim"
+                  className="w-full px-2 py-1 text-xs rounded border"
+                  style={{
+                    background: 'var(--bg-surface)',
+                    borderColor: 'var(--border-line)',
+                    color: 'var(--ink-main)',
+                  }}
+                />
               </div>
-              <div className={`grid gap-1 ${compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3'}`}>
-                {(currentCorpsGroup?.options || currentStGroup?.options || []).map((opt) => {
-                  const active = selectedTarget === opt.target;
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wide mb-0.5" style={{ color: 'var(--ink-muted)' }}>
+                  Unit (optional)
+                </label>
+                <input
+                  type="text"
+                  value={customUnit}
+                  onChange={(e) => setCustomUnit(e.target.value)}
+                  placeholder="e.g. m/s, AV, km"
+                  className="w-full px-2 py-1 text-xs rounded border"
+                  style={{
+                    background: 'var(--bg-surface)',
+                    borderColor: 'var(--border-line)',
+                    color: 'var(--ink-main)',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      ) : selectedAttr === 'OTHER' && !isSt ? (
+        <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+          {otherCorpsEntries.map((grp) => (
+            <div key={grp.group} className="space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--ink-muted)' }}>
+                {grp.group}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {grp.items.map((item) => {
+                  const active = selectedTarget === item.key;
                   return (
                     <button
-                      key={opt.target}
+                      key={item.key}
                       type="button"
-                      onClick={() => setSelectedTarget(opt.target)}
-                      className={`px-2 py-1 text-left text-[11px] border transition-colors cursor-pointer truncate ${
-                        active
-                          ? opt.isFull
-                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
-                            : 'border-[var(--accent-sec)] bg-[var(--accent-sec)] text-white font-semibold'
-                          : opt.isFull
-                            ? 'border-[var(--border-strong)] bg-[var(--bg-well)] text-[var(--ink-main)] font-semibold hover:border-[var(--accent)]'
-                            : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)] hover:border-[var(--accent)]'
-                      }`}
-                      title={opt.label}
+                      onClick={() => setSelectedTarget(item.key)}
+                      className="px-2 py-0.5 text-[11px] rounded border transition-colors"
+                      style={{
+                        background: active ? accentColor : 'var(--bg-surface)',
+                        color: active ? '#ffffff' : 'var(--ink-main)',
+                        borderColor: active ? accentColor : 'var(--border-line)',
+                      }}
                     >
-                      {opt.label}
+                      {item.label}
                     </button>
                   );
                 })}
               </div>
             </div>
-          )}
-
-          {/* Custom Aspect Name (always shown for Custom Aspect..., or optional custom rename for any aspect) */}
-          {(isSpecificAspect || isCustomSelected) && (
-            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-line)]">
-              <input
-                type="text"
-                value={customLabel}
-                onChange={(e) => setCustomLabel(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddClick();
-                  }
-                }}
-                placeholder={
-                  isCustomSelected
-                    ? `Enter custom ${activeParentAttr} aspect name (required, e.g. Left Arm, Night Vision, Cyber Grip)...`
-                    : `Optional custom aspect name override in ${activeParentAttr} panel...`
-                }
-                className={`flex-1 min-w-[200px] px-2 py-1 text-[11px] border bg-[var(--bg-canvas)] text-[var(--ink-main)] ${
-                  isCustomSelected && !customLabel.trim()
-                    ? 'border-[var(--accent)]'
-                    : 'border-[var(--border-line)]'
-                }`}
-              />
-              {system === 'corps' && (
-                <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-muted)] cursor-pointer select-none shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={allowForSkills}
-                    onChange={(e) => setAllowForSkills(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>Selectable for Skills</span>
-                </label>
-              )}
-            </div>
-          )}
-
-          {/* Delta + Add Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-line)]">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-semibold text-[var(--ink-muted)]">Modifier (+/-):</span>
-              <div className="flex items-center gap-1">
-                {[-2, -1, 1, 2, 3].map((preset) => (
+          ))}
+        </div>
+      ) : (
+        activeGroup && (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap gap-1">
+              {activeGroup.options.map((opt) => {
+                const active = selectedTarget === opt.target;
+                const isWhole = Boolean(opt.isFull || opt.target === activeGroup.attr);
+                return (
                   <button
-                    key={preset}
+                    key={opt.target}
                     type="button"
-                    onClick={() => setDelta(preset)}
-                    className={`px-1.5 py-0.5 text-[10.5px] font-mono-num border cursor-pointer ${
-                      delta === preset
-                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
-                        : 'border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-                    }`}
+                    onClick={() => setSelectedTarget(opt.target)}
+                    className={`px-2 py-0.5 text-[11px] rounded border transition-colors ${isWhole ? 'font-bold' : 'font-medium'}`}
+                    style={{
+                      background: active ? accentColor : 'var(--bg-surface)',
+                      color: active ? '#ffffff' : 'var(--ink-main)',
+                      borderColor: active ? accentColor : 'var(--border-line)',
+                    }}
                   >
-                    {preset > 0 ? `+${preset}` : preset}
+                    {opt.label}
                   </button>
-                ))}
-              </div>
-              <CompactNumInput
-                allowFloat
-                ariaLabel="Attribute aspect modifier value"
-                value={delta}
-                onChange={(n) => setDelta(n)}
-                className="w-16 px-1.5 py-1 text-xs font-mono-num text-center border border-[var(--border-line)] bg-[var(--bg-canvas)] text-[var(--ink-main)]"
-              />
+                );
+              })}
             </div>
-
-            <button
-              type="button"
-              onClick={handleAddClick}
-              disabled={!Number.isFinite(delta) || delta === 0 || (isCustomSelected && !customLabel.trim())}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer disabled:opacity-40"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Attach {previewLabel}</span>
-            </button>
           </div>
+        )
+      )}
+
+      {/* Custom Aspect Name / Skill-Link Controls (when targeting an aspect of an attribute) */}
+      {!isCustomEntry && (isCustomAspect || isAspectOfAttr) && (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          {isCustomAspect && (
+            <input
+              type="text"
+              value={customLabel}
+              onChange={(e) => setCustomLabel(e.target.value)}
+              placeholder="Custom aspect name (e.g. Night Vision, Grip STR)..."
+              className="flex-1 min-w-[180px] px-2 py-1 text-xs rounded border"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--border-line)',
+                color: 'var(--ink-main)',
+              }}
+            />
+          )}
+          {isAspectOfAttr && (
+            <label
+              className="flex items-center gap-1.5 text-[11px] cursor-pointer select-none"
+              style={{ color: 'var(--ink-muted)' }}
+              title="When checked, skills tied to this attribute can select this aspect bonus on the sheet."
+            >
+              <input
+                type="checkbox"
+                checked={allowForSkills}
+                onChange={(e) => setAllowForSkills(e.target.checked)}
+                className="rounded"
+              />
+              Selectable for Skills
+            </label>
+          )}
         </div>
       )}
+
+      {/* Value Mode Selector (CORPS only) */}
+      {!isSt && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <span className="text-[10px] font-bold uppercase tracking-wider mr-0.5" style={{ color: 'var(--ink-muted)' }}>
+            Value:
+          </span>
+          {(
+            [
+              { id: 'fixed', label: 'Fixed' },
+              { id: 'attr', label: 'Attribute' },
+              { id: 'apt', label: 'Aptitude' },
+              ...(showEffectivePowOption ? [{ id: 'power_pow', label: 'Eff. POW' }] : []),
+            ] as { id: TraitModValueMode; label: string }[]
+          ).map((modeOpt) => {
+            const active = valueMode === modeOpt.id;
+            return (
+              <button
+                key={modeOpt.id}
+                type="button"
+                onClick={() => setValueMode(modeOpt.id)}
+                className="px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors"
+                style={{
+                  background: active ? accentColor : 'var(--bg-surface)',
+                  color: active ? '#ffffff' : 'var(--ink-muted)',
+                  borderColor: active ? accentColor : 'var(--border-line)',
+                }}
+              >
+                {modeOpt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Value Input Row + Add Button */}
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${compact ? 'pt-0.5' : 'pt-1'}`}>
+        {isSt || valueMode === 'fixed' ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {[-2, -1, 1, 2, 3].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setDelta(preset)}
+                className="px-1.5 py-0.5 text-[11px] font-mono-num rounded border transition-colors"
+                style={{
+                  background: delta === preset ? accentColor : 'var(--bg-surface)',
+                  color: delta === preset ? '#ffffff' : 'var(--ink-main)',
+                  borderColor: delta === preset ? accentColor : 'var(--border-line)',
+                }}
+              >
+                {preset > 0 ? `+${preset}` : preset}
+              </button>
+            ))}
+            <CompactNumInput
+              value={delta}
+              onChange={(v) => setDelta(v)}
+              allowFloat
+              ariaLabel="Attribute aspect modifier value"
+              className="w-16 text-center text-xs font-mono-num px-1.5 py-0.5 rounded border"
+            />
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSign((s) => (s === 1 ? -1 : 1))}
+              className="w-7 h-6 flex items-center justify-center text-xs font-bold font-mono-num rounded border transition-colors"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--border-line)',
+                color: sign === 1 ? 'var(--accent)' : 'var(--danger)',
+              }}
+              title="Toggle add (+) or subtract (−)"
+            >
+              {sign === 1 ? '+' : '−'}
+            </button>
+
+            {valueMode !== 'power_pow' ? (
+              <select
+                value={attrRef}
+                onChange={(e) => setAttrRef(e.target.value as CharAttrKey)}
+                className="px-2 py-0.5 text-xs font-semibold rounded border"
+                style={{
+                  background: 'var(--bg-surface)',
+                  borderColor: 'var(--border-line)',
+                  color: 'var(--ink-main)',
+                }}
+              >
+                {CHAR_ATTR_KEYS.map((ak) => {
+                  const val = charAttrs?.[ak];
+                  const shown =
+                    val !== undefined
+                      ? valueMode === 'apt'
+                        ? ` (${Math.round(val / 4)})`
+                        : ` (${val})`
+                      : '';
+                  return (
+                    <option key={ak} value={ak}>
+                      {valueMode === 'apt' ? `${ak} Apt${shown}` : `${ak}${shown}`}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <span
+                className="px-2 py-0.5 text-xs font-semibold rounded border font-mono-num"
+                style={{
+                  background: 'var(--bg-surface)',
+                  borderColor: 'var(--border-line)',
+                  color: 'var(--ink-main)',
+                }}
+              >
+                Eff. POW{powerEffectivePow !== undefined ? ` (${powerEffectivePow})` : ''}
+              </span>
+            )}
+
+            <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+              Offset
+            </span>
+            <CompactNumInput
+              value={offset}
+              onChange={(v) => setOffset(v)}
+              allowFloat
+              ariaLabel="Formula offset"
+              className="w-14 text-center text-xs font-mono-num px-1.5 py-0.5 rounded border"
+            />
+            <span
+              className="text-xs font-bold font-mono-num px-1.5 py-0.5 rounded border"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--border-line)',
+                color: 'var(--ink-main)',
+              }}
+            >
+              = {resolvedDynamicVal >= 0 ? `+${resolvedDynamicVal}` : resolvedDynamicVal}
+            </span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={handleAdd}
+          disabled={!canAdd}
+          className="px-2.5 py-1 text-xs font-semibold rounded flex items-center gap-1 transition-opacity disabled:opacity-40"
+          style={{
+            background: accentColor,
+            color: '#ffffff',
+          }}
+        >
+          <Plus size={13} />
+          Add ({previewText})
+        </button>
+      </div>
     </div>
   );
 };
