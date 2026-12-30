@@ -700,7 +700,10 @@ export const CorpsQuickCheckBar: React.FC<CorpsQuickCheckBarProps> = ({
           : `≤ ${preview.targetRoll}`;
 
   return (
-    <div className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:bottom-4 sm:right-4 z-[85] w-full sm:w-[465px] max-h-[88dvh] flex flex-col border-t-2 sm:border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-2xl rounded-t-xl sm:rounded-none text-xs">
+    <div
+      data-prevent-scroll-chain="true"
+      className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:bottom-4 sm:right-4 z-[85] w-full sm:w-[465px] max-h-[88dvh] flex flex-col border-t-2 sm:border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-2xl rounded-t-xl sm:rounded-none text-xs"
+    >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--accent)] text-[var(--accent-fg)] shrink-0 rounded-t-lg sm:rounded-none">
         <div className="flex items-center gap-2 min-w-0">

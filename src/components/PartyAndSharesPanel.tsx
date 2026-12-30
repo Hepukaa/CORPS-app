@@ -2351,7 +2351,10 @@ export const PartyAndSharesPanel: React.FC<PartyAndSharesPanelProps> = ({
                             />
                           </div>
                           {showSuggestions && skillSuggestions.length > 0 && (
-                            <div className="absolute z-20 left-0 right-0 mt-0.5 max-h-56 overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg">
+                            <div
+                              data-prevent-scroll-chain="true"
+                              className="absolute z-20 left-0 right-0 mt-0.5 max-h-56 overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg"
+                            >
                               {skillSuggestions.map((cand) => (
                                 <button
                                   key={cand.key}

@@ -336,7 +336,10 @@ export const SaveBuildModal: React.FC<SaveBuildModalProps> = ({
               </div>
 
               {folderMenuOpen && (
-                <div className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg">
+                <div
+                  data-prevent-scroll-chain="true"
+                  className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg"
+                >
                   {folder.trim() && !hasExactFolderMatch && (
                     <button
                       type="button"

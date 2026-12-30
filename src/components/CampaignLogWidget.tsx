@@ -142,6 +142,7 @@ export const CampaignLogWidget: React.FC<CampaignLogWidgetProps> = ({
 
   return (
     <div
+      data-prevent-scroll-chain="true"
       className="fixed bottom-3 left-3 z-30 w-72 h-72 max-w-[calc(100vw-24px)] border-2 border-emerald-600/80 bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-2xl flex flex-col"
       aria-label="Campaign Activity and Dice Log"
     >

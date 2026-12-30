@@ -284,6 +284,7 @@ export const ViewportPopover: React.FC<ViewportPopoverProps> = ({
       role={role}
       aria-label={ariaLabel}
       data-keep-sidebar-open="true"
+      data-prevent-scroll-chain="true"
       style={style}
       className={className}
       onClick={(e) => e.stopPropagation()}

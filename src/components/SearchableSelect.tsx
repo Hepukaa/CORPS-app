@@ -210,6 +210,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
           <div
             ref={menuRef}
             role="listbox"
+            data-prevent-scroll-chain="true"
             onKeyDown={handleKeyDown}
             style={{
               position: 'fixed',

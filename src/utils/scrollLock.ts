@@ -197,17 +197,23 @@ export function installGlobalOverlayScrollGuard(): () => void {
     if (e.ctrlKey || e.metaKey) return; // allow browser zoom
     const target = e.target as Element | null;
     const topmost = getVisibleTopmostOverlay();
+    const chainGuard = target?.closest(CHAIN_GUARD_SELECTOR) as HTMLElement | null;
     if (topmost) {
-      if (!target || !topmost.contains(target)) {
-        e.preventDefault();
+      if (target && topmost.contains(target)) {
+        if (!canScrollInDirection(target, topmost, e.deltaX, e.deltaY)) {
+          e.preventDefault();
+        }
         return;
       }
-      if (!canScrollInDirection(target, topmost, e.deltaX, e.deltaY)) {
-        e.preventDefault();
+      if (chainGuard && parseZIndex(chainGuard) >= parseZIndex(topmost)) {
+        if (!canScrollInDirection(target, chainGuard, e.deltaX, e.deltaY)) {
+          e.preventDefault();
+        }
+        return;
       }
+      e.preventDefault();
       return;
     }
-    const chainGuard = target?.closest(CHAIN_GUARD_SELECTOR) as HTMLElement | null;
     if (chainGuard && !canScrollInDirection(target, chainGuard, e.deltaX, e.deltaY)) {
       e.preventDefault();
     }
@@ -230,17 +236,23 @@ export function installGlobalOverlayScrollGuard(): () => void {
 
     const target = e.target as Element | null;
     const topmost = getVisibleTopmostOverlay();
+    const chainGuard = target?.closest(CHAIN_GUARD_SELECTOR) as HTMLElement | null;
     if (topmost) {
-      if (!target || !topmost.contains(target)) {
-        if (e.cancelable) e.preventDefault();
+      if (target && topmost.contains(target)) {
+        if (!canScrollInDirection(target, topmost, deltaX, deltaY)) {
+          if (e.cancelable) e.preventDefault();
+        }
         return;
       }
-      if (!canScrollInDirection(target, topmost, deltaX, deltaY)) {
-        if (e.cancelable) e.preventDefault();
+      if (chainGuard && parseZIndex(chainGuard) >= parseZIndex(topmost)) {
+        if (!canScrollInDirection(target, chainGuard, deltaX, deltaY)) {
+          if (e.cancelable) e.preventDefault();
+        }
+        return;
       }
+      if (e.cancelable) e.preventDefault();
       return;
     }
-    const chainGuard = target?.closest(CHAIN_GUARD_SELECTOR) as HTMLElement | null;
     if (chainGuard && !canScrollInDirection(target, chainGuard, deltaX, deltaY)) {
       if (e.cancelable) e.preventDefault();
     }

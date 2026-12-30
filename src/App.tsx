@@ -10260,6 +10260,9 @@ function WorkbenchApp() {
       />
       {cloudSyncConflict && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Newer Cloud Save Found on Another Device"
           className="fixed inset-0 z-[95] bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-4"
           {...backdropDismissProps(() => setCloudSyncConflict(null))}
         >

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Palette, Trash2, X, Sliders } from 'lucide-react';
 import {
   CHAR_ATTR_KEYS,
@@ -78,8 +78,16 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
     [charAttrs, powerEffectivePow],
   );
 
+  const initSessionKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open || !trait) return;
+    if (!open || !trait) {
+      initSessionKeyRef.current = null;
+      return;
+    }
+    const sessionKey = `${trait.id}:${isSt ? 'st' : 'corps'}`;
+    if (initSessionKeyRef.current === sessionKey) return;
+    initSessionKeyRef.current = sessionKey;
     const loaded: EditableMod[] = (trait.modifiers || []).map((m) => {
       const migratedTarget =
         !isSt && (m.target as string) === 'HLT_movement' ? 'HLT_exertion' : m.target;
@@ -204,6 +212,9 @@ export const TraitModifierModal: React.FC<TraitModifierModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Attach Characteristics — ${trait.name || `Unnamed ${kindLabel}`}`}
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ background: 'rgba(15, 23, 42, 0.55)' }}
       {...backdropDismissProps(onClose)}
